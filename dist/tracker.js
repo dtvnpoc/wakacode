@@ -23,7 +23,7 @@ export class Tracker {
             throw new Error("intervalMs must be positive");
         this.staleMs = Math.max(options.intervalMs * 2, 5 * 60_000);
     }
-    reset() { this.sessions.clear(); }
+    reset() { this.sessions.clear(); this.options.routedModels?.reset(); }
     state(id) {
         let state = this.sessions.get(id);
         if (!state) {
@@ -184,16 +184,20 @@ export class Tracker {
                 break;
             }
             case "session.step.started":
-                state.steps.set(e.data.assistantMessageID, e.data.model.id);
+                state.steps.set(e.data.assistantMessageID, { model: e.data.model, agent: e.data.agent, started: e.data.started, firstOutput: now });
                 state.model = e.data.model.id;
                 if (state.steps.size > 1_000)
                     state.steps.delete(state.steps.keys().next().value);
                 if (state.running)
                     state.lastActivity = now;
                 break;
+            case "session.step.failed":
+                state.steps.delete(e.data.assistantMessageID);
+                break;
             case "session.step.ended": {
                 const tokens = e.data.tokens;
-                const model = state.steps.get(e.data.assistantMessageID);
+                const step = state.steps.get(e.data.assistantMessageID);
+                const model = step && (this.options.routedModels?.resolve(session, step, now) ?? step.model.id);
                 const input = count(tokens.input), write = count(tokens.cache.write), read = count(tokens.cache.read);
                 const output = count(tokens.output), reasoning = count(tokens.reasoning);
                 await this.record(`event:${e.id}:0`, session, state, now, {
@@ -234,7 +238,7 @@ export class Tracker {
                 const tool = state.tools.get(toolKey);
                 if (tool?.called && tool.name === "read" && tool.file && state.directory) {
                     const absolute = resolve(state.directory, tool.file);
-                    if (await this.record(`event:${e.id}:0`, session, state, now, { is_write: false, ai_model: state.steps.get(e.data.assistantMessageID) }, absolute))
+                    if (await this.record(`event:${e.id}:0`, session, state, now, { is_write: false, ai_model: state.steps.get(e.data.assistantMessageID)?.model.id }, absolute))
                         state.file = absolute;
                 }
                 if (tool?.called && ["write", "edit", "patch", "apply_patch"].includes(tool.name) && state.directory) {
@@ -249,7 +253,7 @@ export class Tracker {
                         if (additions === undefined || deletions === undefined)
                             continue;
                         const absolute = resolve(state.directory, file);
-                        const model = state.steps.get(e.data.assistantMessageID);
+                        const model = state.steps.get(e.data.assistantMessageID)?.model.id;
                         const ok = await this.record(`event:${e.id}:${index}`, session, state, now, {
                             ai_model: model, is_write: true, line_additions: additions, line_deletions: deletions,
                             ai_line_changes: additions - deletions,

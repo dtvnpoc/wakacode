@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import type { OpenCodeEvent, SessionInfo } from "@opencode/client";
 import type { Heartbeat, Log, RecordEntry } from "./types.ts";
+import type { RoutedModels } from "./routed-model.ts";
 
 type Metadata = Partial<Heartbeat> & { entity: string; type: "file" | "app" };
 export interface TrackerOptions {
@@ -12,7 +13,9 @@ export interface TrackerOptions {
   emit: (entry: RecordEntry) => Promise<void>;
   getSession: (id: string) => Promise<SessionInfo>;
   log: Log;
+  routedModels?: RoutedModels;
 }
+type Step = { model: { id: string; providerID: string }; agent: string; started: number; firstOutput: number };
 type Tool = { name: string; called: boolean; file?: string };
 type Active = {
   directory?: string;
@@ -22,7 +25,7 @@ type Active = {
   anchor: string;
   file?: string;
   model?: string;
-  steps: Map<string, string>;
+  steps: Map<string, Step>;
   tools: Map<string, Tool>;
   waits: Set<string>;
   prompts: Map<string, number>;
@@ -50,7 +53,7 @@ export class Tracker {
     if (!Number.isFinite(options.intervalMs) || options.intervalMs <= 0) throw new Error("intervalMs must be positive");
     this.staleMs = Math.max(options.intervalMs * 2, 5 * 60_000);
   }
-  reset(): void { this.sessions.clear(); }
+  reset(): void { this.sessions.clear(); this.options.routedModels?.reset(); }
   private state(id: string): Active {
     let state = this.sessions.get(id);
     if (!state) {
@@ -165,13 +168,17 @@ export class Tracker {
         break;
       }
       case "session.step.started":
-        state.steps.set(e.data.assistantMessageID, e.data.model.id); state.model = e.data.model.id;
+        state.steps.set(e.data.assistantMessageID, { model: e.data.model, agent: e.data.agent, started: e.data.started, firstOutput: now }); state.model = e.data.model.id;
         if (state.steps.size > 1_000) state.steps.delete(state.steps.keys().next().value!);
         if (state.running) state.lastActivity = now;
         break;
+      case "session.step.failed":
+        state.steps.delete(e.data.assistantMessageID);
+        break;
       case "session.step.ended": {
         const tokens = e.data.tokens;
-        const model = state.steps.get(e.data.assistantMessageID);
+        const step = state.steps.get(e.data.assistantMessageID);
+        const model = step && (this.options.routedModels?.resolve(session, step, now) ?? step.model.id);
         const input = count(tokens.input), write = count(tokens.cache.write), read = count(tokens.cache.read);
         const output = count(tokens.output), reasoning = count(tokens.reasoning);
         await this.record(`event:${e.id}:0`, session, state, now, {
@@ -207,7 +214,7 @@ export class Tracker {
         const tool = state.tools.get(toolKey);
         if (tool?.called && tool.name === "read" && tool.file && state.directory) {
           const absolute = resolve(state.directory, tool.file);
-          if (await this.record(`event:${e.id}:0`, session, state, now, { is_write: false, ai_model: state.steps.get(e.data.assistantMessageID) }, absolute)) state.file = absolute;
+          if (await this.record(`event:${e.id}:0`, session, state, now, { is_write: false, ai_model: state.steps.get(e.data.assistantMessageID)?.model.id }, absolute)) state.file = absolute;
         }
         if (tool?.called && ["write", "edit", "patch", "apply_patch"].includes(tool.name) && state.directory) {
           const metadata = e.data.metadata;
@@ -219,7 +226,7 @@ export class Tracker {
             const additions = count(diff?.additions), deletions = count(diff?.deletions);
             if (additions === undefined || deletions === undefined) continue;
             const absolute = resolve(state.directory, file);
-            const model = state.steps.get(e.data.assistantMessageID);
+            const model = state.steps.get(e.data.assistantMessageID)?.model.id;
             const ok = await this.record(`event:${e.id}:${index}`, session, state, now, {
               ai_model: model, is_write: true, line_additions: additions, line_deletions: deletions,
               ai_line_changes: additions - deletions,

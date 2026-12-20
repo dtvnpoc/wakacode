@@ -4,11 +4,12 @@ import { openOutbox } from "./outbox.js";
 import { Tracker } from "./tracker.js";
 import { createStatus } from "./status.js";
 import { WakaCode } from "./rpc.js";
+import { RoutedModels } from "./routed-model.js";
 const report = (message) => console.warn(`[wakacode] ${message}`);
 const types = [
     "session.execution.started", "session.execution.succeeded", "session.execution.failed",
     "session.execution.interrupted", "session.deleted", "session.model.selected", "session.moved",
-    "session.step.started", "session.step.ended", "session.tool.input.started", "session.tool.called", "session.tool.success",
+    "session.step.started", "session.step.ended", "session.step.failed", "session.tool.input.started", "session.tool.called", "session.tool.success",
     "session.tool.failed", "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled",
     "session.compaction.started", "session.compaction.ended", "session.compaction.failed",
     "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled",
@@ -17,6 +18,7 @@ const types = [
 /** The SDK stream is server-wide even when setup runs once per location. */
 export function createCoordinator(log = report, dependencies = { loadConfig, openOutbox }) {
     const status = createStatus();
+    const routedModels = new RoutedModels();
     const hosts = new Set();
     let runtime;
     let lifecycle = Promise.resolve();
@@ -95,7 +97,9 @@ export function createCoordinator(log = report, dependencies = { loadConfig, ope
         cancelRetry();
         status.configure(config);
         status.state.tracking = 'ready';
+        routedModels.reset();
         const tracker = new Tracker({
+            routedModels,
             hostVersion: host.app.version,
             intervalMs: config.intervalMs,
             subscriptionPlan: config.subscriptionPlan,
@@ -134,6 +138,24 @@ export function createCoordinator(log = report, dependencies = { loadConfig, ope
                     }
                     return status.snapshot(runtime === rt ? project : null);
                 } });
+            const hooks = [];
+            try {
+                if (host.session.hook) {
+                    hooks.push(await host.session.hook('http.request', event => {
+                        if (runtime)
+                            routedModels.request(event);
+                    }, { providerID: 'omniroute' }));
+                    hooks.push(await host.session.hook('http.response', event => {
+                        if (runtime)
+                            routedModels.response(event);
+                    }, { providerID: 'omniroute' }));
+                }
+            }
+            catch {
+                for (const hook of hooks.splice(0))
+                    await hook.dispose().catch(() => { });
+                log('Resolved-model hooks unavailable; using requested model names.');
+            }
             // Keep a distinct token even if the host reuses a context for a reload.
             const instance = { app: host.app, event: host.event, session: host.session };
             await serial(async () => {
@@ -146,6 +168,8 @@ export function createCoordinator(log = report, dependencies = { loadConfig, ope
                 if (closed)
                     return;
                 closed = true;
+                for (const hook of hooks)
+                    await hook.dispose().catch(() => log('Unable to dispose resolved-model hook.'));
                 try {
                     await registration.dispose();
                 }

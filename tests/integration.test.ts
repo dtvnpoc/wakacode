@@ -40,26 +40,46 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
     await writeFile(join(dir, '.wakatime.cfg'), `[settings]\napi_key = mock-key\napi_url = http://127.0.0.1:${address.port}/api\n`);
     await writeFile(join(dir, '.wakatime-project'), 'example\nmain\n');
     const location = { directory: dir };
-    const model = { providerID: 'openai', id: 'gpt-5' };
+    const model = { providerID: 'omniroute', id: 'omo-orchestrator' };
     const sessionID = 'ses_mock';
     const turn = { sessionID, assistantMessageID: 'assistant-1' };
-    const now = Date.now();
+    let now = 0;
+    const hooks = new Map<string, (event: unknown) => void>();
     let done!: () => void;
     const seen = new Promise<void>(resolve => { done = resolve; });
     let status!: () => Promise<import('../src/status.js').Status>;
     const ctx = {
       location,
       app: { version: '2.6.6' },
-      session: { get: async () => ({ id: sessionID, location, model }) },
+      session: {
+        get: async () => ({ id: sessionID, location, model }),
+        hook: async (name: string, callback: (event: unknown) => void, options: { providerID: string }) => {
+          assert.equal(options.providerID, 'omniroute');
+          hooks.set(name, callback);
+          return { dispose: async () => { hooks.delete(name); } };
+        },
+      },
       rpc: { register: async (_: unknown, handlers: { status: typeof status }) => {
         status = handlers.status;
         return { dispose: async () => {} };
       } },
       event: { async *subscribe({ signal }: { signal: AbortSignal }) {
+        now = Date.now() + 1;
+        const scope = { sessionID, model, agent: 'build', kind: 'primary' };
+        const request = new Request('https://router.invalid/v1/chat/completions', { headers: { Authorization: 'Bearer private-gateway-key' } });
+        // The native response hook precedes the lazily published StepStarted event.
+        // Use deterministic clock ticks for the observation window, independent of scheduling.
+        const clock = Date.now;
+        try {
+          Date.now = () => now + 1;
+          hooks.get('http.request')!({ ...scope, request });
+          Date.now = () => now + 2;
+          hooks.get('http.response')!({ ...scope, request, response: new Response('private response body', { headers: { 'x-omniroute-model': 'gpt-5' } }) });
+        } finally { Date.now = clock; }
         yield { id: 'evt1', created: now, location, type: 'session.execution.started', data: { sessionID } };
-        yield { id: 'evt2', created: now + 1, location, type: 'session.step.started', data: { ...turn, model, started: now, agent: 'build' } };
-        yield { id: 'evt3', created: now + 2, location, type: 'session.step.ended', data: { ...turn, finish: 'stop', cost: 0, tokens: { input: 23, output: 7, reasoning: 3, cache: { read: 8, write: 4 } } } };
-        yield { id: 'evt4', created: now + 3, location, type: 'session.execution.succeeded', data: { sessionID } };
+        yield { id: 'evt2', created: now + 3, location, type: 'session.step.started', data: { ...turn, model, started: now, agent: 'build' } };
+        yield { id: 'evt3', created: now + 4, location, type: 'session.step.ended', data: { ...turn, finish: 'stop', cost: 0, tokens: { input: 23, output: 7, reasoning: 3, cache: { read: 8, write: 4 } } } };
+        yield { id: 'evt4', created: now + 5, location, type: 'session.execution.succeeded', data: { sessionID } };
         done();
         if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
       } },
@@ -97,7 +117,10 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
     assert.equal(usage[0]?.ai_cached_input_tokens, 8);
     assert.equal(usage[0]?.ai_output_tokens, 10);
     assert.equal(usage[0]?.project, 'example');
-    assert.match(usage[0]?.ai_model ?? '', /gpt-5/);
+    assert.equal(usage[0]?.ai_model, 'gpt-5');
+    assert.match(usage[0]?.user_agent ?? '', /gpt\/5/);
+    assert.doesNotMatch(JSON.stringify(requests), /private-gateway-key|private response body/);
+    assert.equal(hooks.size, 0);
   } finally {
     await cleanup?.();
     await new Promise<void>(resolve => api.close(() => resolve()));

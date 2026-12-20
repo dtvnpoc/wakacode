@@ -6,6 +6,7 @@ import { Tracker } from "./tracker.ts";
 import type { Log } from "./types.ts";
 import { createStatus } from "./status.ts";
 import { WakaCode } from "./rpc.ts";
+import { RoutedModels } from "./routed-model.ts";
 
 type Context = Plugin.Context;
 type Host = Pick<Context, "app" | "event" | "session">;
@@ -13,7 +14,7 @@ const report: Log = (message) => console.warn(`[wakacode] ${message}`);
 const types = [
   "session.execution.started", "session.execution.succeeded", "session.execution.failed",
   "session.execution.interrupted", "session.deleted", "session.model.selected", "session.moved",
-  "session.step.started", "session.step.ended", "session.tool.input.started", "session.tool.called", "session.tool.success",
+  "session.step.started", "session.step.ended", "session.step.failed", "session.tool.input.started", "session.tool.called", "session.tool.success",
   "session.tool.failed", "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled",
   "session.compaction.started", "session.compaction.ended", "session.compaction.failed",
   "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled",
@@ -33,6 +34,7 @@ export function createCoordinator(log: Log = report, dependencies = { loadConfig
     ticking: boolean;
   };
   const status = createStatus();
+  const routedModels = new RoutedModels();
   const hosts = new Set<Host>();
   let runtime: Runtime | undefined;
   let lifecycle = Promise.resolve();
@@ -92,7 +94,9 @@ export function createCoordinator(log: Log = report, dependencies = { loadConfig
     cancelRetry();
     status.configure(config);
     status.state.tracking = 'ready';
+    routedModels.reset();
     const tracker = new Tracker({
+      routedModels,
       hostVersion: host.app.version,
       intervalMs: config.intervalMs,
       subscriptionPlan: config.subscriptionPlan,
@@ -125,6 +129,20 @@ export function createCoordinator(log: Log = report, dependencies = { loadConfig
         }
         return status.snapshot(runtime === rt ? project : null);
       } });
+      const hooks: { dispose(): Promise<void> }[] = [];
+      try {
+        if (host.session.hook) {
+          hooks.push(await host.session.hook('http.request', event => {
+            if (runtime) routedModels.request(event);
+          }, { providerID: 'omniroute' }));
+          hooks.push(await host.session.hook('http.response', event => {
+            if (runtime) routedModels.response(event);
+          }, { providerID: 'omniroute' }));
+        }
+      } catch {
+        for (const hook of hooks.splice(0)) await hook.dispose().catch(() => {});
+        log('Resolved-model hooks unavailable; using requested model names.');
+      }
       // Keep a distinct token even if the host reuses a context for a reload.
       const instance = { app: host.app, event: host.event, session: host.session };
       await serial(async () => {
@@ -135,6 +153,7 @@ export function createCoordinator(log: Log = report, dependencies = { loadConfig
       return async () => {
         if (closed) return;
         closed = true;
+        for (const hook of hooks) await hook.dispose().catch(() => log('Unable to dispose resolved-model hook.'));
         try { await registration.dispose(); } catch { log("Unable to dispose status RPC registration."); }
         finally { await serial(async () => {
           hosts.delete(instance);
