@@ -37,8 +37,9 @@ export function title(s: DisplayStatus | undefined, unavailable: boolean): strin
   if (s.allTimeSeconds !== null && (s.allTimeState === 'ready' || s.allTimeState === 'stale')) return `WakaCode: ${duration(s.allTimeSeconds)}${s.allTimeState === 'stale' ? ' (stale)' : ' total'}`;
   return s.pending ? `WakaCode: ${s.pending} queued` : 'WakaCode: ready';
 }
-export function allTime(s: DisplayStatus): string {
-  if (s.allTimeState === 'loading') return 'Loading…';
+export function allTime(s: DisplayStatus | undefined, unavailable?: boolean): string {
+  if (unavailable) return 'Unavailable';
+  if (!s || s.allTimeState === 'loading') return 'Loading…';
   if (s.allTimeSeconds === null || s.allTimeState === 'unavailable') return 'Unavailable';
   return `${duration(s.allTimeSeconds)}${s.allTimeState === 'stale' ? ' (stale)' : ''}`;
 }

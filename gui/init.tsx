@@ -1,5 +1,5 @@
 import plugin from '@opencode/plugin';
-import { parseStatus, title, allTime, lastSync, topModels, relativeTime, type DisplayStatus } from './status-view';
+import { parseStatus, allTime, lastSync, topModels, relativeTime, type DisplayStatus } from './status-view';
 
 function trackingLabel(s: DisplayStatus | undefined, unavailable: boolean): string {
   if (unavailable) return 'Unavailable';
@@ -22,7 +22,7 @@ export default plugin.defineWindow(ctx => {
   let unavailable = false;
   let request = false;
   let generation = 0;
-  const scope = () => {
+  const routeScope = () => {
     const route = App.Route();
     const session = route.kind === 'session' ? Sessions.Routed() : null;
     return {
@@ -30,20 +30,28 @@ export default plugin.defineWindow(ctx => {
       directory: session?.directory ?? route.directory,
     };
   };
-  let current = JSON.stringify(scope());
-  const notify = () => { changed.Fire(); titlebar.Refresh(); };
+  type Scope = ReturnType<typeof routeScope>;
+  let active = routeScope();
+  let current = JSON.stringify(active);
+  const notify = () => changed.Fire();
+  const selectScope = (next: Scope) => {
+    const key = JSON.stringify(next);
+    if (key === current) return;
+    active = next; current = key; generation++;
+    data = undefined; unavailable = false; notify();
+    void refresh();
+  };
 
   async function refresh() {
-    const options = scope();
-    const key = JSON.stringify(options);
-    if (key !== current) { current = key; generation++; data = undefined; unavailable = false; notify(); }
+    const options = active;
+    const key = current;
     if (request || task.signal.aborted) return;
     if (!options.directory || !Server.IsLive()) { data = undefined; unavailable = true; notify(); return; }
     request = true;
     const version = generation;
     try {
       const response = await Server.RpcAsync<unknown>('wakacode', 'status', {}, { ...options, timeout: 8 });
-      if (task.signal.aborted || version !== generation || JSON.stringify(scope()) !== key) return;
+      if (task.signal.aborted || version !== generation || current !== key) return;
       const payload = response.json;
       const output = payload && typeof payload === 'object' && 'output' in payload ? payload.output : payload;
       data = response.ok ? parseStatus(output) : undefined;
@@ -53,17 +61,31 @@ export default plugin.defineWindow(ctx => {
     } finally {
       request = false;
       if (!task.signal.aborted) {
-        if (version !== generation || JSON.stringify(scope()) !== key) void refresh();
+        if (version !== generation || current !== key) void refresh();
         else notify();
       }
     }
   }
-  const scopeChanged = () => {
-    const key = JSON.stringify(scope());
-    if (key !== current) { current = key; generation++; data = undefined; unavailable = false; notify(); void refresh(); }
-  };
+  const scopeChanged = () => selectScope(routeScope());
   const open = () => { Dialog.Open('status'); void refresh(); };
-  const titlebar = ctx.AddTitlebarItem({ id: 'status', alwaysInTitlebar: true, show: () => ({ label: title(data, unavailable), icon: 'clock', title: 'WakaCode activity' }), run: open });
+  ctx.AddSlot({
+    id: 'wakacode.titlebar',
+    at: 'titlebar.end',
+    render: (view, props) => {
+      const route = routeScope();
+      const next = { server: props.server ?? route.server, directory: props.directory ?? route.directory };
+      const key = JSON.stringify(next);
+      const matches = key === current;
+      if (!matches) task.defer(() => selectScope(next));
+      const label = matches ? allTime(data, unavailable) : 'Loading…';
+      return view.Memo('titlebar', `${changed.Version()}:${key}`, () => (
+        <row align="center" gap={6} px={6} onPress={view.Handler(open)}>
+          <icon size={13} color="accent">clock</icon>
+          <text weight="semibold" size={12}>{`WakaCode: ${label}`}</text>
+        </row>
+      ));
+    }
+  });
   Servers.Changed.Connect(scopeChanged);
   App.RouteChanged.Connect(scopeChanged);
   Sessions.RoutedChanged.Connect(scopeChanged);
@@ -80,7 +102,6 @@ export default plugin.defineWindow(ctx => {
     id: 'wakacode.sidebar',
     at: 'sidebar.footer',
     render: (view, props) => {
-      const active = scope();
       if ((props.server && props.server !== active.server) || (props.directory && props.directory !== active.directory)) {
         return null;
       }

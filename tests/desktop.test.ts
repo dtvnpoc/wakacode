@@ -13,7 +13,7 @@ test('relative timestamps represent elapsed time, including clock skew and missi
 });
 
 // Execute the actual TSX contributions with a small host stub, without loading Desktop or a real account.
-test('Desktop sidebar and dialog share project activity and clear it on disconnect', async () => {
+test('Desktop titlebar, sidebar and dialog follow the viewed project without interaction', async () => {
   const source = readFileSync('gui/init.tsx', 'utf8');
   const { outputText } = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021, jsx: ts.JsxEmit.React,
@@ -29,7 +29,6 @@ test('Desktop sidebar and dialog share project activity and clear it on disconne
   let routedChanged!: () => void;
   let directory = '/example';
   let routed = { directory, serverId: 'local' };
-  let titlebarLabel = '';
   let completeRequest: (() => void) | undefined;
   let holdRequest = false;
   const requests: { directory?: string; server?: string }[] = [];
@@ -49,15 +48,12 @@ test('Desktop sidebar and dialog share project activity and clear it on disconne
       } },
     Dialog: { Open: (id: string) => { open = id; }, Close: () => { open = ''; } },
   };
-  type Contribution = { id: string; at?: string; render: (view: unknown, props: unknown) => unknown; run: () => void; show: () => { label: string } };
-  const slots: Contribution[] = [], dialogs: Contribution[] = [], buttons: Contribution[] = [];
+  type Contribution = { id: string; at?: string; render: (view: unknown, props: unknown) => unknown };
+  const slots: Contribution[] = [], dialogs: Contribution[] = [];
+  let version = 0;
   const ctx = {
-    GetService: (name: string) => services[name], CreateSignal: () => ({ Fire() {}, Version: () => 1 }),
-    AddSlot: (slot: Contribution) => slots.push(slot), AddTitlebarItem: (item: Contribution) => {
-      buttons.push(item);
-      titlebarLabel = item.show().label;
-      return { Refresh: () => { titlebarLabel = item.show().label; } };
-    },
+    GetService: (name: string) => services[name], CreateSignal: () => ({ Fire() { version++; }, Version: () => version }),
+    AddSlot: (slot: Contribution) => { slots.push(slot); return { Refresh() {} }; },
     AddDialog: (dialog: Contribution) => dialogs.push(dialog), AddCommand() {},
   };
   const sandbox = {
@@ -66,19 +62,31 @@ test('Desktop sidebar and dialog share project activity and clear it on disconne
       if (name === './status-view') return helpers;
       throw new Error(`Unexpected import ${name}`);
     },
-    task: { signal: new AbortController().signal, spawn: (fn: () => void) => fn(), wait: () => new Promise(() => {}) },
+    task: { signal: new AbortController().signal, spawn: (fn: () => void) => fn(), defer: (fn: () => void) => queueMicrotask(fn), wait: () => new Promise(() => {}) },
     __rune_jsx: (tag: unknown, props: unknown, ...children: unknown[]) => typeof tag === 'function' ? tag(props) : { tag, props, children },
   };
   runInNewContext(outputText, sandbox);
   await new Promise(resolve => setImmediate(resolve));
-  const view = { Memo: (_key: string, _version: unknown, fn: () => unknown) => fn(), Handler: (fn: unknown) => fn };
+  const memo = new Map<string, { version: unknown; node: unknown }>();
+  const view = { Memo: (key: string, v: unknown, fn: () => unknown) => {
+    if (memo.has(key) && memo.get(key)?.version === v) return memo.get(key)?.node;
+    const node = fn(); memo.set(key, { version: v, node }); return node;
+  }, Handler: (fn: unknown) => fn };
   const sidebar = slots.find(s => s.at?.startsWith('sidebar.'));
+  const titlebar = slots.find(s => s.at === 'titlebar.end');
   assert.ok(sidebar);
-  const render = (item: Contribution) => JSON.stringify(item.render(view, { server: 'local', directory }) ?? null);
+  assert.ok(titlebar);
+  const props = () => ({ server: routed.serverId, directory: routed.directory });
+  const render = (item: Contribution) => JSON.stringify(item.render(view, props()) ?? null);
   assert.match(render(sidebar), /8m/);
-  assert.match(titlebarLabel, /8m/);
+  assert.match(render(titlebar), /8m/);
   holdRequest = true;
-  buttons[0]!.run();
+  type Node = { props?: { onPress?: () => void }; children?: Node[] };
+  const press = (node: Node): boolean => {
+    if (node?.props?.onPress) { node.props.onPress(); return true; }
+    return node?.children?.some(press) ?? false;
+  };
+  assert.ok(press(titlebar.render(view, props()) as Node));
   assert.equal(open, dialogs[0]!.id);
   const detail = render(dialogs[0]!);
   assert.match(detail, /discord_sb_nf/);
@@ -88,7 +96,7 @@ test('Desktop sidebar and dialog share project activity and clear it on disconne
   // The routed session changes first, while the route and server selection still point to the old project.
   routed = { directory: '/next', serverId: 'remote' };
   routedChanged();
-  assert.doesNotMatch(titlebarLabel, /8m/);
+  assert.doesNotMatch(render(titlebar), /8m/);
   assert.doesNotMatch(render(sidebar), /discord_sb_nf|8m/);
   holdRequest = false;
   assert.ok(completeRequest);
@@ -96,13 +104,23 @@ test('Desktop sidebar and dialog share project activity and clear it on disconne
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests.at(-1)?.directory, '/next');
   assert.equal(requests.at(-1)?.server, 'remote');
-  assert.match(titlebarLabel, /53m/);
+  assert.match(render(titlebar), /53m/);
   assert.match(render(dialogs[0]!), /53m/);
   directory = '/next';
   routeChanged();
   assert.match(JSON.stringify(sidebar.render(view, { server: 'remote', directory })), /53m/);
+  // The titlebar's rendered session can lead the route events. It must stay visible
+  // with a loading label instead of either hiding or showing the previous project.
+  const oldProps = { server: 'local', directory: '/example' };
+  const duringSwitch = JSON.stringify(titlebar.render(view, oldProps));
+  assert.match(duringSwitch, /WakaCode: Loading/);
+  assert.doesNotMatch(duringSwitch, /53m/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.at(-1)?.directory, '/example');
+  assert.match(JSON.stringify(titlebar.render(view, oldProps)), /8m/);
+  assert.match(render(dialogs[0]!), /8m/);
   live = false;
   connected(false);
-  assert.doesNotMatch(titlebarLabel, /53m/);
-  assert.doesNotMatch(render(dialogs[0]!), /53m/);
+  assert.match(JSON.stringify(titlebar.render(view, oldProps)), /Unavailable/);
+  assert.doesNotMatch(render(dialogs[0]!), /8m/);
 });
