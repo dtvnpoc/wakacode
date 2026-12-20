@@ -1,6 +1,6 @@
 # Compatibility and operational limits
 
-WakaCode targets the OpenCode 2.6.6 server plugin SDK. Both the TUI and Desktop submit their work to this server; tracking is deliberately server-side rather than implemented twice. No UI dashboard is included.
+WakaCode targets the OpenCode 2.6.6 server plugin SDK. Both the TUI and Desktop submit their work to this server; tracking is deliberately server-side rather than implemented twice. The TSX TUI and Desktop (GUI contract 1.22) displays consume the read-only wakacode.status RPC. Time depends on a backend exposing project totals; rankings are local to this tracker run, not historical rankings.
 
 ## Native API delivery
 

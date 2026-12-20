@@ -24,7 +24,15 @@ Add the checkout directory to your **global** `~/.config/opencode/opencode.json`
 
 On Windows use a path such as `C:/Users/you/code/wakacode`. After the package is published, the directory entry can be replaced by its package name `wakacode` (not published by this repo).
 
-OpenCode reloads watched configuration when it changes. Use `/reload` if needed. The server integration works for **both Desktop (GUI) and terminal (TUI)**, as well as headless sessions. There is no separate TUI/GUI extension to install. Only the machine running the OpenCode server needs the plugin and API key; for SSH/remote servers install the plugin and configure WakaTime on that server. A shared server captures a session only once regardless of the number of connected clients.
+OpenCode reloads watched configuration when it changes. Use `/reload` if needed. The server integration works for **both Desktop (GUI) and terminal (TUI)**, as well as headless sessions. There is no separate TUI/GUI extension to install. The API key stays on the server; install the package locally for Desktop display and for SSH/remote servers install the plugin and configure WakaTime on that server. A shared server captures a session only once regardless of the number of connected clients.
+
+## Tracking display
+
+Use **/wakacode** in the TUI or click **WakaCode** in the Desktop title bar. Both clients offer **WakaCode: Activity** in the command palette. Desktop asks for the server-rpc capability. The TUI also shows a compact indicator in the home and prompt footers.
+
+- **Project time today** comes from the current workspace project's WakaTime/Wakapi summary, not an estimate of elapsed session time. The clients refresh every 15 seconds; the server caches totals for one minute. If the backend denies summary reads, tracking can still work and time shows as unavailable.
+- **Top models** ranks up to five models by recorded steps in this project since the tracker started. Nested subagents sync to their root session's project, retaining individual model and session identities. Privacy filters still apply. If ancestry cannot be resolved safely, that heartbeat is skipped.
+- **Tracking and delivery** show server-wide queue health and last successful sync. Token counts still sync to the backend but are not included in the display RPC or either interface.
 
 ## Configuration
 

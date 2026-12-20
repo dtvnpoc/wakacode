@@ -116,3 +116,77 @@ test("invalid token fields are omitted and unknown step model is not guessed", a
   assert.equal(hb.ai_model, undefined); assert.equal(hb.user_agent, "2.6.6:none");
   assert.equal(hb.ai_input_tokens, undefined); assert.equal(hb.ai_cached_input_tokens, undefined); assert.equal(hb.ai_output_tokens, 12);
 });
+
+test("nested subagents retain their own file and model while sharing the root project", async () => {
+  const rootDir = resolve("group-root"), childDir = resolve("group-child"), nestedDir = resolve("group-nested");
+  const sessions: Record<string, { id: string; parentID?: string; location: { directory: string } }> = {
+    parent: { id: "parent", location: { directory: rootDir } },
+    child: { id: "child", parentID: "parent", location: { directory: childDir } },
+    nested: { id: "nested", parentID: "child", location: { directory: nestedDir } },
+  };
+  const records: RecordEntry[] = [];
+  const tracker = new Tracker({ hostVersion: "2", intervalMs: 60_000, log: () => {}, userAgent: (_, model) => model ?? "none",
+    getSession: async id => sessions[id] as SessionInfo,
+    resolveMetadata: async (directory, file) => ({ entity: file ?? "OpenCode", type: file ? "file" : "app", project: directory === rootDir ? "root-project" : "child-project", project_root_count: 42 }),
+    emit: async record => { records.push(record); },
+  });
+  for (const id of ["parent", "child", "nested"]) {
+    const location = sessions[id]!.location;
+    await tracker.event({ ...start(`start-${id}`), location, data: { sessionID: id } });
+    await tracker.event({ ...step(`step-${id}`, `m-${id}`, `model-${id}`, 2_000), location, data: { ...step("x", `m-${id}`, `model-${id}`, 2_000).data, sessionID: id } });
+    await tracker.event({ ...endStep(`end-${id}`, `m-${id}`, 3_000), location, data: { ...endStep("x", `m-${id}`, 3_000).data, sessionID: id } });
+  }
+  const location = sessions.nested!.location;
+  await tracker.event({ ...declared("nested-decl", "edit"), location, data: { ...declared("x", "edit").data, sessionID: "nested" } });
+  await tracker.event({ ...called("nested-call"), location, data: { ...called("x").data, sessionID: "nested" } });
+  await tracker.event({ ...success("nested-write"), location, data: { ...success("x").data, sessionID: "nested" } });
+  assert.ok(records.length >= 8);
+  assert.ok(records.every(r => r.heartbeat.project === "root-project"));
+  const nested = records.find(r => r.id === "event:nested-write:0")!.heartbeat;
+  assert.equal(nested.entity, resolve(nestedDir, "a.ts"));
+  assert.equal(nested.ai_session, "nested");
+  assert.equal(nested.project_root_count, undefined);
+  const usage = records.find(r => r.id === "event:end-child:0")!.heartbeat;
+  assert.equal(usage.ai_model, "model-child");
+  assert.equal(usage.ai_input_tokens, 105); assert.equal(usage.ai_cached_input_tokens, 40); assert.equal(usage.ai_output_tokens, 23);
+  assert.equal(records.find(r => r.id === "event:start-parent:0")!.heartbeat.project_root_count, 42);
+});
+
+test("root lookup and privacy gates fail closed, including cycles and hidden child project", async () => {
+  const childDir = resolve("private-child"), rootDir = resolve("private-root");
+  for (const scenario of ["lookup", "cycle", "root-excluded", "child-excluded", "child-hidden", "root-hidden"]) {
+    const records: RecordEntry[] = [];
+    const tracker = new Tracker({ hostVersion: "2", intervalMs: 60_000, log: () => {}, userAgent: () => "agent",
+      getSession: async id => {
+        if (id === "child") return { id, parentID: "parent", location: { directory: childDir } } as SessionInfo;
+        if (scenario === "lookup") throw new Error("unavailable");
+        return { id, parentID: scenario === "cycle" ? "child" : undefined, location: { directory: rootDir } } as SessionInfo;
+      },
+      resolveMetadata: async (directory, file) => {
+        if ((scenario === "root-excluded" && directory === rootDir) || (scenario === "child-excluded" && directory === childDir)) return undefined;
+        return { entity: file ?? "OpenCode", type: file ? "file" : "app", project: (scenario === "child-hidden" && directory === childDir) || (scenario === "root-hidden" && directory === rootDir) ? "HIDDEN" : "visible" };
+      },
+      emit: async entry => { records.push(entry); },
+    });
+    await tracker.event({ ...start(`start-${scenario}`), location: { directory: childDir }, data: { sessionID: "child" } });
+    if (scenario.endsWith("hidden")) assert.equal(records[0]?.heartbeat.project, "HIDDEN");
+    else assert.equal(records.length, 0, scenario);
+  }
+});
+
+test("child file privacy is checked before applying root project", async () => {
+  const childDir = resolve("child-privacy"), rootDir = resolve("root-privacy");
+  const records: RecordEntry[] = [];
+  const tracker = new Tracker({ hostVersion: "2", intervalMs: 60_000, log: () => {}, userAgent: () => "agent",
+    getSession: async id => ({ id, ...(id === "child" ? { parentID: "parent" } : {}), location: { directory: id === "child" ? childDir : rootDir } }) as SessionInfo,
+    resolveMetadata: async (directory, file) => file ? undefined : { entity: "OpenCode", type: "app", project: directory === rootDir ? "root" : "child" },
+    emit: async entry => { records.push(entry); },
+  });
+  const location = { directory: childDir };
+  await tracker.event({ ...start("start"), location, data: { sessionID: "child" } });
+  await tracker.event({ ...declared("decl", "edit"), location, data: { ...declared("x", "edit").data, sessionID: "child" } });
+  await tracker.event({ ...called("call"), location, data: { ...called("x").data, sessionID: "child" } });
+  await tracker.event({ ...success("write"), location, data: { ...success("x").data, sessionID: "child" } });
+  assert.equal(records.length, 1);
+  assert.equal(records[0]?.heartbeat.project, "root");
+});

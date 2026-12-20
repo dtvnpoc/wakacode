@@ -20,6 +20,8 @@ export async function openOutbox(config, log, options = {}) {
     let nextAttempt = 0;
     let failures = 0;
     let retainedInvalid = 0;
+    let lastSync = null;
+    let delivery = 'idle';
     const safeLog = (message) => { try {
         log(message);
     }
@@ -113,7 +115,7 @@ export async function openOutbox(config, log, options = {}) {
                 throw new Error('Invalid outbox entry');
             const key = hash(entry.id);
             if (pending.has(entry.id) || receipts.has(key))
-                return;
+                return false;
             if (pending.size + retainedInvalid >= MAX_ITEMS) {
                 safeLog('Outbox capacity reached; heartbeat not queued.');
                 throw new Error('Outbox capacity reached');
@@ -126,6 +128,7 @@ export async function openOutbox(config, log, options = {}) {
             if (config.offline)
                 await atomic(join(root, `${key}.json`), text);
             pending.set(entry.id, JSON.parse(text));
+            return true;
         });
     }
     async function runFlush() {
@@ -133,7 +136,15 @@ export async function openOutbox(config, log, options = {}) {
         if (Date.now() < nextAttempt || !pending.size)
             return;
         const batch = [...pending.values()].slice(0, 25);
-        const results = await sendHeartbeats(config, batch, options.fetch);
+        delivery = 'syncing';
+        let results;
+        try {
+            results = await sendHeartbeats(config, batch, options.fetch);
+        }
+        catch (error) {
+            delivery = 'retrying';
+            throw error;
+        }
         await mutate(async () => {
             let retry = false;
             let delay = 0;
@@ -169,6 +180,9 @@ export async function openOutbox(config, log, options = {}) {
                 receipts.delete(oldest);
                 safeLog('Old outbox deduplication receipt expired.');
             }
+            if (results.some(result => result.outcome === 'ack'))
+                lastSync = Date.now();
+            delivery = retry ? 'retrying' : results.some(result => result.outcome === 'ack') ? 'synced' : 'idle';
             if (retry) {
                 failures++;
                 nextAttempt = Date.now() + Math.max(delay, Math.min(300000, 1000 * 2 ** Math.min(failures - 1, 8)));
@@ -234,5 +248,5 @@ export async function openOutbox(config, log, options = {}) {
         })();
         return closing;
     }
-    return { enqueue, flush, close };
+    return { enqueue, flush, close, status: () => ({ pending: pending.size + retainedInvalid, delivery, lastSync }) };
 }

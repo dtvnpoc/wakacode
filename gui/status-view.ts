@@ -1,0 +1,50 @@
+export interface DisplayStatus {
+  tracking: 'starting' | 'disabled' | 'ready' | 'error';
+  delivery: 'idle' | 'syncing' | 'synced' | 'retrying';
+  pending: number;
+  lastSync: number | null;
+  project: string | null;
+  todaySeconds: number | null;
+  todayState: 'loading' | 'ready' | 'unavailable' | 'stale';
+  todayUpdatedAt: number | null;
+  models: { name: string; steps: number }[];
+}
+
+export function parseStatus(value: unknown): DisplayStatus | undefined {
+  if (!value || typeof value !== 'object') return;
+  const v = value as Record<string, unknown>;
+  const number = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  const label = (s: unknown) => typeof s === 'string' && s.length <= 256 && !/[\x00-\x1f\x7f]/.test(s);
+  if (!['starting', 'disabled', 'ready', 'error'].includes(String(v.tracking)) ||
+      !['idle', 'syncing', 'synced', 'retrying'].includes(String(v.delivery)) ||
+      !['loading', 'ready', 'unavailable', 'stale'].includes(String(v.todayState))) return;
+  if (!number(v.pending) || !Number.isSafeInteger(v.pending) || (v.project !== null && !label(v.project))) return;
+  for (const key of ['lastSync', 'todaySeconds', 'todayUpdatedAt']) if (v[key] !== null && !number(v[key])) return;
+  if (!Array.isArray(v.models) || v.models.length > 50 || !v.models.every(m => m && typeof m === 'object' && label(m.name) && number(m.steps) && Number.isSafeInteger(m.steps))) return;
+  return v as unknown as DisplayStatus;
+}
+export function duration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+export function title(s: DisplayStatus | undefined, unavailable: boolean): string {
+  if (unavailable) return 'WakaCode: unavailable';
+  if (!s || s.tracking === 'starting') return 'WakaCode: loading';
+  if (s.tracking === 'disabled') return 'WakaCode: off';
+  if (s.tracking === 'error') return 'WakaCode: error';
+  if (s.delivery === 'retrying') return 'WakaCode: retrying';
+  if (s.delivery === 'syncing') return 'WakaCode: syncing';
+  if (s.todaySeconds !== null && (s.todayState === 'ready' || s.todayState === 'stale')) return `WakaCode: ${duration(s.todaySeconds)}${s.todayState === 'stale' ? ' (stale)' : ' today'}`;
+  return s.pending ? `WakaCode: ${s.pending} queued` : 'WakaCode: ready';
+}
+export function today(s: DisplayStatus): string {
+  if (s.todayState === 'loading') return 'Loading…';
+  if (s.todaySeconds === null || s.todayState === 'unavailable') return 'Unavailable';
+  return `${duration(s.todaySeconds)}${s.todayState === 'stale' ? ' (stale)' : ''}`;
+}
+export function lastSync(s: DisplayStatus): string {
+  return s.lastSync === null ? 'Not yet' : new Date(s.lastSync).toLocaleString();
+}
+export function topModels(s: DisplayStatus) {
+  return s.models.slice().sort((a,b) => b.steps - a.steps || a.name.localeCompare(b.name)).slice(0,5).map(m => ({ name: m.name.length > 32 ? m.name.slice(0,31) + '…' : m.name, steps: m.steps }));
+}

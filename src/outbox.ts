@@ -11,7 +11,7 @@ const MAX_BYTES = 64 * 1024;
 const MAX_RECEIPTS = 10000;
 
 /** A lock is deliberately never stolen: after a crash remove the lock manually after verifying the owner is dead. */
-export async function openOutbox(config: TransportConfig, log: Log, options: { directory?: string; fetch?: typeof fetch; closeTimeoutMs?: number } = {}): Promise<{ enqueue(entry: RecordEntry): Promise<void>; flush(): Promise<void>; close(): Promise<void> }> {
+export async function openOutbox(config: TransportConfig, log: Log, options: { directory?: string; fetch?: typeof fetch; closeTimeoutMs?: number } = {}): Promise<{ enqueue(entry: RecordEntry): Promise<boolean>; flush(): Promise<void>; close(): Promise<void>; status?(): { pending: number; delivery: 'idle' | 'syncing' | 'synced' | 'retrying'; lastSync: number | null } }> {
   if (config.offline && !config.privacyFingerprint) throw new Error('Durable outbox requires a privacy fingerprint');
   const root = join(options.directory ?? join(process.env.WAKATIME_HOME || join(homedir(), '.wakatime'), 'wakacode'), hash(JSON.stringify([config.apiUrl, config.apiKey, config.machine ?? '', config.privacyFingerprint ?? ''])));
   const pending = new Map<string, RecordEntry>();
@@ -22,6 +22,8 @@ export async function openOutbox(config: TransportConfig, log: Log, options: { d
   let nextAttempt = 0;
   let failures = 0;
   let retainedInvalid = 0;
+  let lastSync: number | null = null;
+  let delivery: 'idle' | 'syncing' | 'synced' | 'retrying' = 'idle';
   const safeLog = (message: string) => { try { log(message); } catch { /* logging must not affect delivery */ } };
   if (config.offline) {
     await mkdir(root, { recursive: true, mode: 0o700 });
@@ -74,19 +76,23 @@ export async function openOutbox(config: TransportConfig, log: Log, options: { d
       if (closed) throw new Error('Outbox is closed');
       if (!entry || typeof entry.id !== 'string' || !entry.id || !entry.heartbeat) throw new Error('Invalid outbox entry');
       const key = hash(entry.id);
-      if (pending.has(entry.id) || receipts.has(key)) return;
+      if (pending.has(entry.id) || receipts.has(key)) return false;
       if (pending.size + retainedInvalid >= MAX_ITEMS) { safeLog('Outbox capacity reached; heartbeat not queued.'); throw new Error('Outbox capacity reached'); }
       const text = JSON.stringify(entry);
       if (Buffer.byteLength(text) > MAX_BYTES) { safeLog('Oversized heartbeat not queued.'); throw new Error('Outbox item too large'); }
       if (config.offline) await atomic(join(root, `${key}.json`), text);
       pending.set(entry.id, JSON.parse(text) as RecordEntry);
+      return true;
     });
   }
   async function runFlush() {
     await queue;
     if (Date.now() < nextAttempt || !pending.size) return;
     const batch = [...pending.values()].slice(0, 25);
-    const results = await sendHeartbeats(config, batch, options.fetch);
+    delivery = 'syncing';
+    let results: Awaited<ReturnType<typeof sendHeartbeats>>;
+    try { results = await sendHeartbeats(config, batch, options.fetch); }
+    catch (error) { delivery = 'retrying'; throw error; }
     await mutate(async () => {
       let retry = false; let delay = 0;
       for (const result of results) {
@@ -112,6 +118,8 @@ export async function openOutbox(config: TransportConfig, log: Log, options: { d
         if (config.offline) await unlink(join(root, `${oldest}.receipt`)).catch(() => {});
         receipts.delete(oldest); safeLog('Old outbox deduplication receipt expired.');
       }
+      if (results.some(result => result.outcome === 'ack')) lastSync = Date.now();
+      delivery = retry ? 'retrying' : results.some(result => result.outcome === 'ack') ? 'synced' : 'idle';
       if (retry) { failures++; nextAttempt = Date.now() + Math.max(delay, Math.min(300000, 1000 * 2 ** Math.min(failures - 1, 8))); }
       else { failures = 0; nextAttempt = 0; }
     });
@@ -155,5 +163,5 @@ export async function openOutbox(config: TransportConfig, log: Log, options: { d
     })();
     return closing;
   }
-  return { enqueue, flush, close };
+  return { enqueue, flush, close, status: () => ({ pending: pending.size + retainedInvalid, delivery, lastSync }) };
 }

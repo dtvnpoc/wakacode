@@ -20,9 +20,12 @@ test("one server subscription serves both client locations; owner handoff and la
     assert.ok(config);
     let opens = 0, closes = 0, streams = 0, stops = 0;
     const records: RecordEntry[] = [];
+    const handlers: Array<() => Promise<any>> = [];
     const host = () => ({
       app: { version: "2.6.6", name: "opencode", channel: "stable" },
+      location: { directory: home },
       session: {},
+      rpc: { register: async (_definition: unknown, methods: { status: () => Promise<any> }) => { handlers.push(methods.status); return { dispose: async () => {} }; } },
       event: { async *subscribe({ signal }: { signal: AbortSignal }) {
         streams++;
         if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
@@ -30,15 +33,21 @@ test("one server subscription serves both client locations; owner handoff and la
       } },
     }) as unknown as Plugin.Context;
     const messages: string[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({ data: { projects: [] } }));
     const runtime = createCoordinator(message => messages.push(message), {
       loadConfig: async () => config,
       openOutbox: async () => {
         opens++;
-        return { enqueue: async record => { records.push(record); }, flush: async () => {}, close: async () => { closes++; } };
+        return { enqueue: async record => { records.push(record); return true; }, flush: async () => {}, close: async () => { closes++; } };
       },
     });
     const detachFirst = await runtime.attach(host());
     const detachSecond = await runtime.attach(host());
+    const snapshot = await handlers[0]!();
+    assert.equal(snapshot.project, home.split(/[\\/]/).at(-1));
+    assert.ok(!('inputTokens' in snapshot));
+    globalThis.fetch = originalFetch;
     assert.equal(opens, 1);
     assert.equal(streams, 1);
     await detachFirst();

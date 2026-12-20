@@ -1,0 +1,7 @@
+id = "wakacode"
+name = "WakaCode GUI"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.tsx"
+description = "Project coding time, top models and sync status for OpenCode Desktop"
+capabilities = ["server-rpc"]

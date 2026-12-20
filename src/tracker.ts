@@ -72,11 +72,43 @@ export class Tracker {
     } catch { this.options.log("Unable to resolve session location; activity skipped."); }
     return undefined;
   }
+  // Never infer ancestry from the current event location: that location belongs
+  // to the child. Fail closed if the chain is unavailable, cyclic, or too deep.
+  private async rootDirectory(session: string, state: Active): Promise<{ directory: string; child: boolean } | undefined> {
+    const visited = new Set<string>();
+    let id = session;
+    try {
+      for (let depth = 0; depth < 32; depth++) {
+        if (visited.has(id)) break;
+        visited.add(id);
+        const info = await this.options.getSession(id);
+        if (!info || info.id !== id) break;
+        if (!info.parentID) {
+          const directory = id === session ? state.directory : info.location?.directory;
+          if (directory && isAbsolute(directory)) return { directory, child: id !== session };
+          break;
+        }
+        id = info.parentID;
+      }
+    } catch { /* unavailable ancestry must not expose an incorrectly grouped project */ }
+    this.options.log("Unable to resolve session ancestry; activity skipped.");
+    return undefined;
+  }
   private async record(id: string, session: string, state: Active, time: number, extra: Partial<Heartbeat> = {}, file = state.file): Promise<boolean> {
     if (this.emitted.has(id)) return true;
     if (!state.directory || !Number.isFinite(time)) return false;
-    const metadata = await this.options.resolveMetadata(state.directory, file);
-    if (!metadata) return false;
+    const root = await this.rootDirectory(session, state);
+    if (!root) return false;
+    const resolved = await this.options.resolveMetadata(state.directory, file);
+    if (!resolved) return false;
+    const metadata = { ...resolved };
+    if (root.child) {
+      const rootMetadata = await this.options.resolveMetadata(root.directory);
+      if (!rootMetadata || !rootMetadata.project) return false;
+      // A child's hidden project must never become visible through its parent.
+      metadata.project = metadata.project === "HIDDEN" || rootMetadata.project === "HIDDEN" ? "HIDDEN" : rootMetadata.project;
+      delete metadata.project_root_count;
+    }
     const heartbeat: Heartbeat = {
       ...metadata, category: "ai coding", time: time / 1000,
       ai_session: session, ...(state.model ? { ai_model: state.model } : {}),

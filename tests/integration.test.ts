@@ -39,6 +39,7 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
     const ctx = {
       app: { version: '2.6.6' },
       session: { get: async () => ({ id: sessionID, location, model }) },
+      rpc: { register: async () => ({ dispose: async () => {} }) },
       event: { async *subscribe({ signal }: { signal: AbortSignal }) {
         yield { id: 'evt1', created: now, location, type: 'session.execution.started', data: { sessionID } };
         yield { id: 'evt2', created: now + 1, location, type: 'session.step.started', data: { ...turn, model, started: now, agent: 'build' } };
