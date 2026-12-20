@@ -7,7 +7,7 @@ export interface DisplayStatus {
   allTimeSeconds: number | null;
   allTimeState: 'loading' | 'ready' | 'unavailable' | 'stale';
   allTimeUpdatedAt: number | null;
-  models: { name: string; steps: number }[];
+  models: { name: string; provider?: string; steps: number }[];
 }
 
 export function parseStatus(value: unknown): DisplayStatus | undefined {
@@ -20,7 +20,7 @@ export function parseStatus(value: unknown): DisplayStatus | undefined {
       !['loading', 'ready', 'unavailable', 'stale'].includes(String(v.allTimeState))) return;
   if (!number(v.pending) || !Number.isSafeInteger(v.pending) || (v.project !== null && !label(v.project))) return;
   for (const key of ['lastSync', 'allTimeSeconds', 'allTimeUpdatedAt']) if (v[key] !== null && !number(v[key])) return;
-  if (!Array.isArray(v.models) || v.models.length > 50 || !v.models.every(m => m && typeof m === 'object' && label(m.name) && number(m.steps) && Number.isSafeInteger(m.steps))) return;
+  if (!Array.isArray(v.models) || v.models.length > 50 || !v.models.every(m => m && typeof m === 'object' && label(m.name) && (m.provider === undefined || (typeof m.provider === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(m.provider))) && number(m.steps) && Number.isSafeInteger(m.steps))) return;
   return v as unknown as DisplayStatus;
 }
 export function duration(seconds: number): string {
@@ -57,5 +57,10 @@ export function lastSync(s: DisplayStatus): string {
   return relativeTime(s.lastSync);
 }
 export function topModels(s: DisplayStatus) {
-  return s.models.slice().sort((a,b) => b.steps - a.steps || a.name.localeCompare(b.name)).slice(0,5).map(m => ({ name: m.name.length > 32 ? m.name.slice(0,31) + '…' : m.name, steps: m.steps }));
+  const shorten = (value: string, max: number) => value.length > max ? value.slice(0, max - 1) + '…' : value;
+  return s.models.slice().sort((a,b) => b.steps - a.steps || a.name.localeCompare(b.name) || (a.provider ?? '').localeCompare(b.provider ?? '')).slice(0,5).map(m => ({
+    key: JSON.stringify([m.name, m.provider]),
+    name: m.provider ? `${shorten(m.name, 32)} (${shorten(m.provider, 20)})` : shorten(m.name, 32),
+    steps: m.steps,
+  }));
 }

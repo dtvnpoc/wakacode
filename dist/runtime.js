@@ -106,7 +106,7 @@ export function createCoordinator(log = report, dependencies = { loadConfig, ope
             resolveMetadata: (directory, file) => metadata(config, directory, file),
             userAgent,
             emit: async (entry) => { if (await box.enqueue(entry))
-                status.record(entry.heartbeat); },
+                status.record(entry.heartbeat, entry.modelProvider); },
             getSession: (id) => (runtime?.owner ?? host).session.get({ sessionID: id }),
             log,
         });

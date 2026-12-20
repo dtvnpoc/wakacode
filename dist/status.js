@@ -1,3 +1,4 @@
+import { safeProvider } from "./routed-model.js";
 export function createStatus(fetcher = fetch) {
     const state = { tracking: 'starting', delivery: 'idle', pending: 0, lastSync: null };
     let config;
@@ -17,7 +18,7 @@ export function createStatus(fetcher = fetch) {
         cache.clear();
         models.clear();
     }
-    function record(h) {
+    function record(h, rawProvider) {
         const model = h.ai_model;
         if (!safeName(h.project) || typeof model !== 'string' || model.length > 200 || !/^[\w.-]+(?:\/[\w.-]+)?$/.test(model) || (config?.apiKey && model.includes(config.apiKey)) || !('ai_input_tokens' in h || 'ai_output_tokens' in h || 'ai_cached_input_tokens' in h))
             return;
@@ -27,9 +28,17 @@ export function createStatus(fetcher = fetch) {
                 return;
             models.set(h.project, project = new Map());
         }
-        if (!project.has(model) && project.size >= 50)
+        // An unsafe provider only loses its label; the raw model usage still counts.
+        const safe = safeProvider(rawProvider);
+        const provider = safe && !(config?.apiKey && safe.includes(config.apiKey)) ? safe : undefined;
+        const id = JSON.stringify([model, provider ?? null]);
+        const item = project.get(id);
+        if (!item && project.size >= 50)
             return;
-        project.set(model, (project.get(model) ?? 0) + 1);
+        if (item)
+            item.steps++;
+        else
+            project.set(id, { name: model, ...(provider ? { provider } : {}), steps: 1 });
     }
     function isWakaTime(value) {
         try {
@@ -172,7 +181,7 @@ export function createStatus(fetcher = fetch) {
         const entry = name ? cache.get(waka ? name : '') : undefined;
         return { ...state, project: name, allTimeSeconds: name && entry?.totals ? entry.totals.get(name) ?? 0 : null,
             allTimeState: entry?.state ?? 'unavailable', allTimeUpdatedAt: entry?.updatedAt ?? null,
-            models: name ? [...(models.get(name) ?? new Map())].map(([name, steps]) => ({ name, steps })).sort((a, b) => b.steps - a.steps || a.name.localeCompare(b.name)) : [] };
+            models: name ? [...(models.get(name)?.values() ?? [])].map(item => ({ ...item })).sort((a, b) => b.steps - a.steps || a.name.localeCompare(b.name) || (a.provider ?? '').localeCompare(b.provider ?? '')) : [] };
     }
     return { state, configure, record, snapshot };
 }

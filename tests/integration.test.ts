@@ -74,7 +74,7 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
           Date.now = () => now + 1;
           hooks.get('http.request')!({ ...scope, request });
           Date.now = () => now + 2;
-          hooks.get('http.response')!({ ...scope, request, response: new Response('private response body', { headers: { 'x-omniroute-model': 'gpt-5' } }) });
+          hooks.get('http.response')!({ ...scope, request, response: new Response('private response body', { headers: { 'x-omniroute-model': 'gpt-5', 'x-omniroute-provider': 'openai' } }) });
         } finally { Date.now = clock; }
         yield { id: 'evt1', created: now, location, type: 'session.execution.started', data: { sessionID } };
         yield { id: 'evt2', created: now + 3, location, type: 'session.step.started', data: { ...turn, model, started: now, agent: 'build' } };
@@ -100,7 +100,7 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
     assert.ok(display);
     assert.equal(allTime(display), '100h 0m');
     assert.match(title(display, false), /100h 0m/);
-    assert.deepEqual(snapshot.models, [{ name: 'gpt-5', steps: 1 }]);
+    assert.deepEqual(snapshot.models, [{ name: 'gpt-5', provider: 'openai', steps: 1 }]);
     assert.doesNotMatch(JSON.stringify(snapshot), /tokens|mock-key/i);
     assert.ok(reads.some(path => path.includes('/stats/today') || path.includes('/status_bar/today') || path.includes('/stats')));
     await cleanup();
@@ -119,6 +119,8 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
     assert.equal(usage[0]?.project, 'example');
     assert.equal(usage[0]?.ai_model, 'gpt-5');
     assert.match(usage[0]?.user_agent ?? '', /gpt\/5/);
+    assert.ok(!('provider' in (usage[0] ?? {})) && !('modelProvider' in (usage[0] ?? {})));
+    assert.doesNotMatch(JSON.stringify(requests), /openai/);
     assert.doesNotMatch(JSON.stringify(requests), /private-gateway-key|private response body/);
     assert.equal(hooks.size, 0);
   } finally {

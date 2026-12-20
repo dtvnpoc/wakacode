@@ -26,7 +26,7 @@ Remove any other WakaTime plugin to avoid duplicate tracking. Use `/reload` if n
 ## Features
 
 - Project activity in both sidebars. Open details with `/wakacode` or the Desktop title bar.
-- All-time project coding time, top models by recorded steps since tracker start, and sync status.
+- All-time project coding time, top models with provider names since tracker start, and sync status.
 - AI token usage and resolved OmniRoute models when available, prompt lengths, file activity, line changes, language, Git branch, and dependencies.
 - Nested subagents grouped under their root project's name.
 - Offline queue, retries, deduplication, and `.wakatime.cfg` privacy filters.

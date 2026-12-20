@@ -11,7 +11,7 @@ export const WakaCode = {
         pending: { type: "integer" }, lastSync: { type: ["integer", "null"] }, project: { type: ["string", "null"] },
         allTimeSeconds: { type: ["number", "null"] }, allTimeState: { type: "string", enum: ["loading", "ready", "unavailable", "stale"] },
         allTimeUpdatedAt: { type: ["integer", "null"] },
-        models: { type: "array", items: { type: "object", additionalProperties: false, properties: { name: { type: "string" }, steps: { type: "integer" } }, required: ["name", "steps"] } },
+        models: { type: "array", items: { type: "object", additionalProperties: false, properties: { name: { type: "string" }, provider: { type: "string" }, steps: { type: "integer" } }, required: ["name", "steps"] } },
       },
       required: ["tracking", "delivery", "pending", "lastSync", "project", "allTimeSeconds", "allTimeState", "allTimeUpdatedAt", "models"],
     },

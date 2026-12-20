@@ -22,7 +22,7 @@ test('Desktop titlebar, sidebar and dialog follow the viewed project without int
   const display: helpers.DisplayStatus = {
     tracking: 'ready', delivery: 'synced', pending: 0, project: 'discord_sb_nf',
     lastSync: Date.now() - 60000, allTimeUpdatedAt: Date.now(), allTimeSeconds: 480,
-    allTimeState: 'ready', models: [{ name: 'subq-savant-1.4-free', steps: 2 }],
+    allTimeState: 'ready', models: [{ name: 'subq-savant-1.4-free', provider: 'subq', steps: 2 }],
   };
   let connected!: (live: boolean) => void;
   let routeChanged!: () => void;
@@ -90,7 +90,13 @@ test('Desktop titlebar, sidebar and dialog follow the viewed project without int
   assert.equal(open, dialogs[0]!.id);
   const detail = render(dialogs[0]!);
   assert.match(detail, /discord_sb_nf/);
-  assert.match(detail, /subq-savant-1.4-free/);
+  assert.match(detail, /subq-savant-1\.4-free \(subq\)/);
+  const parsed = helpers.parseStatus({ ...display, models: [{ name: 'gpt-5', provider: 'openai', steps: 4 }, { name: 'gpt-5', provider: 'azure', steps: 3 }, { name: 'legacy', steps: 2 }] });
+  assert.ok(parsed);
+  const ranked = helpers.topModels(parsed);
+  assert.deepEqual(ranked.map(m => m.name), ['gpt-5 (openai)', 'gpt-5 (azure)', 'legacy']);
+  assert.equal(new Set(ranked.map(m => m.key)).size, 3);
+  assert.equal(helpers.parseStatus({ ...display, models: [{ name: 'gpt-5', provider: 'https://secret.invalid', steps: 1 }] }), undefined);
   assert.match(detail, /Last sync: 1m ago/);
   assert.doesNotMatch(detail, /\d{4}-\d\d-\d\dT|tokens/i);
   // The routed session changes first, while the route and server selection still point to the old project.

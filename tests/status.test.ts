@@ -61,3 +61,14 @@ test('Wakapi uses only all-time project list and rejects pending responses', asy
   assert.equal(status.snapshot('alpha').allTimeState, 'unavailable');
   assert.deepEqual(urls, ['https://example.invalid/api/v1/users/current/stats/all_time']);
 });
+
+test('same model from different providers ranks separately; unsafe or secret providers lose only the label', () => {
+  const status = createStatus(async () => new Response('{}', { status: 500 })); status.configure(config);
+  status.record(hb, 'openai'); status.record(hb, 'openai'); status.record(hb, 'azure');
+  status.record(hb); status.record(hb, 'https://private.invalid'); status.record(hb, 'secret-key');
+  assert.deepEqual(status.snapshot('alpha').models, [
+    { name: 'vendor/model', steps: 3 },
+    { name: 'vendor/model', provider: 'openai', steps: 2 },
+    { name: 'vendor/model', provider: 'azure', steps: 1 },
+  ]);
+});

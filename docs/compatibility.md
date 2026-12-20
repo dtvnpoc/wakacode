@@ -16,7 +16,7 @@ Supported settings include `api_key`, `api_url`, `import_cfg`, `hostname`, `hear
 
 This is a native implementation of the main WakaTime plugin heartbeat workflow, not a drop-in port of every CLI flag or WakaTime dashboard endpoint. No CLI-specific offline database migration, historical transcript replay, external durations, OAuth dashboard reads, proxy customization, or insecure TLS override is provided. Language/dependency recognition is limited, and no token estimator or independent price table is used. WakaTime estimates AI costs from model and token metadata; its heartbeat API does not accept an explicit USD cost.
 
-For OmniRoute, native HTTP hooks observe the `X-OmniRoute-Model` header for primary model calls. Completed steps use the resolved model only when the response can be correlated to that step without ambiguity; otherwise they retain the requested model. No request or response bodies, gateway credentials, or historical gateway logs are read. This improves model attribution for new activity, not historical records or exact billing.
+For OmniRoute, native HTTP hooks observe the `X-OmniRoute-Model` header for primary model calls. Completed steps use the resolved model only when the response can be correlated to that step without ambiguity; otherwise they retain the requested model. No request or response bodies, gateway credentials, or historical gateway logs are read. The activity displays show `model (provider)` when the provider is known; OmniRoute's upstream provider comes from `X-OmniRoute-Provider`. Provider labels remain local metadata, and heartbeat model identifiers stay unchanged for pricing compatibility. This improves model attribution for new activity, not historical records or exact billing.
 
 ## Verification
 

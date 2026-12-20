@@ -22,5 +22,6 @@ export interface Heartbeat {
   ai_subscription_plan?: string;
   user_agent: string;
 }
-export interface RecordEntry { id: string; heartbeat: Heartbeat }
+/** modelProvider is local display metadata; transport sends only heartbeat. */
+export interface RecordEntry { id: string; heartbeat: Heartbeat; modelProvider?: string }
 export type Log = (message: string) => void;

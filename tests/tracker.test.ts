@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { resolve, sep } from "node:path";
 import type { OpenCodeEvent, SessionInfo, SessionExecutionStarted, SessionStepStarted, SessionStepEnded, SessionToolInputStarted, SessionToolCalled, SessionToolSuccess, SessionInboxEnqueued, SessionInboxDelivered, PermissionAsked, PermissionReplied, FormCreated, FormReplied, SessionExecutionSucceeded } from "@opencode/client";
 import { Tracker } from "../src/tracker.js";
+import { RoutedModels } from "../src/routed-model.js";
 import type { RecordEntry } from "../src/types.js";
 
 const root = resolve("tracker-project");
@@ -189,4 +190,34 @@ test("child file privacy is checked before applying root project", async () => {
   await tracker.event({ ...success("write"), location, data: { ...success("x").data, sessionID: "child" } });
   assert.equal(records.length, 1);
   assert.equal(records[0]?.heartbeat.project, "root");
+});
+
+test("step usage records the resolved provider locally without changing the heartbeat payload", async () => {
+  const records: RecordEntry[] = [];
+  const routedModels = new RoutedModels(0);
+  const tracker = new Tracker({ hostVersion: "2.6.6", intervalMs: 60_000, log: () => {}, userAgent: (_v, model) => `ua:${model}`,
+    getSession: async id => ({ id, location: { directory: root } }) as SessionInfo,
+    resolveMetadata: async () => ({ entity: "OpenCode", type: "app", project: "project" }),
+    emit: async entry => { records.push(entry); }, routedModels });
+  const model = { providerID: "omniroute", id: "alias" };
+  const scope = { sessionID: "s", agent: "agent", model, kind: "primary" as const };
+  const reply = (headers: Record<string, string>) => new Response(null, { headers });
+  const routed = (id: string, message: string, at: number): SessionStepStarted => ({ ...step(id, message, "alias", at), created: at + 3, data: { sessionID: "s", assistantMessageID: message, agent: "agent", model, started: at } });
+  await tracker.event(start());
+  routedModels.request(scope, 2_001);
+  routedModels.response({ ...scope, response: reply({ "x-omniroute-model": "gpt-5", "x-omniroute-provider": "openai" }) }, 2_002);
+  await tracker.event(routed("s1", "m1", 2_000)); await tracker.event(endStep("e1", "m1", 3_000));
+  assert.equal(records.at(-1)?.heartbeat.ai_model, "gpt-5"); assert.equal(records.at(-1)?.modelProvider, "openai");
+  assert.equal(records.at(-1)?.heartbeat.user_agent, "ua:gpt-5");
+  assert.ok(!("provider" in records.at(-1)!.heartbeat) && !JSON.stringify(records.at(-1)!.heartbeat).includes("openai"));
+  // A resolved model without a provider header must not claim the OmniRoute alias as its provider.
+  routedModels.request(scope, 4_001);
+  routedModels.response({ ...scope, response: reply({ "x-omniroute-model": "gpt-5" }) }, 4_002);
+  await tracker.event(routed("s2", "m2", 4_000)); await tracker.event(endStep("e2", "m2", 5_000));
+  assert.equal(records.at(-1)?.heartbeat.ai_model, "gpt-5"); assert.equal(records.at(-1)?.modelProvider, undefined);
+});
+test("ordinary and unresolved models fall back to the selected provider ID", async () => {
+  const { tracker, records } = setup();
+  await tracker.event(start()); await tracker.event(step("s1", "m1", "model-one", 2_000)); await tracker.event(endStep("e1", "m1", 3_000));
+  assert.equal(records.at(-1)?.heartbeat.ai_model, "model-one"); assert.equal(records.at(-1)?.modelProvider, "provider");
 });

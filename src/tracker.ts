@@ -1,7 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import type { OpenCodeEvent, SessionInfo } from "@opencode/client";
 import type { Heartbeat, Log, RecordEntry } from "./types.ts";
-import type { RoutedModels } from "./routed-model.ts";
+import { safeProvider, type RoutedModels } from "./routed-model.ts";
 
 type Metadata = Partial<Heartbeat> & { entity: string; type: "file" | "app" };
 export interface TrackerOptions {
@@ -97,7 +97,7 @@ export class Tracker {
     this.options.log("Unable to resolve session ancestry; activity skipped.");
     return undefined;
   }
-  private async record(id: string, session: string, state: Active, time: number, extra: Partial<Heartbeat> = {}, file = state.file): Promise<boolean> {
+  private async record(id: string, session: string, state: Active, time: number, extra: Partial<Heartbeat> = {}, file = state.file, modelProvider?: string): Promise<boolean> {
     if (this.emitted.has(id)) return true;
     if (!state.directory || !Number.isFinite(time)) return false;
     const root = await this.rootDirectory(session, state);
@@ -119,7 +119,7 @@ export class Tracker {
       ...extra, user_agent: this.options.userAgent(this.options.hostVersion, Object.hasOwn(extra, "ai_model") ? extra.ai_model : state.model),
     };
     if (heartbeat.ai_model === undefined) delete heartbeat.ai_model;
-    await this.options.emit({ id, heartbeat });
+    await this.options.emit({ id, heartbeat, ...(modelProvider ? { modelProvider } : {}) });
     this.remember(this.emitted, id);
     return true;
   }
@@ -178,7 +178,10 @@ export class Tracker {
       case "session.step.ended": {
         const tokens = e.data.tokens;
         const step = state.steps.get(e.data.assistantMessageID);
-        const model = step && (this.options.routedModels?.resolve(session, step, now) ?? step.model.id);
+        const route = step && this.options.routedModels?.resolve(session, step, now);
+        // A resolved model without a provider header must not borrow the OmniRoute alias as its provider.
+        const model = step && (route?.model ?? step.model.id);
+        const provider = route ? route.provider : step && safeProvider(step.model.providerID);
         const input = count(tokens.input), write = count(tokens.cache.write), read = count(tokens.cache.read);
         const output = count(tokens.output), reasoning = count(tokens.reasoning);
         await this.record(`event:${e.id}:0`, session, state, now, {
@@ -186,7 +189,7 @@ export class Tracker {
           ...(input !== undefined && write !== undefined && count(input + write) !== undefined ? { ai_input_tokens: input + write } : {}),
           ...(read !== undefined ? { ai_cached_input_tokens: read } : {}),
           ...(output !== undefined && reasoning !== undefined && count(output + reasoning) !== undefined ? { ai_output_tokens: output + reasoning } : {}),
-        });
+        }, state.file, provider);
         state.steps.delete(e.data.assistantMessageID);
         if (state.running) state.lastActivity = now;
         break;

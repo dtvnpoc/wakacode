@@ -1,3 +1,7 @@
+const MODEL = /^[\w.-]+(?:\/[\w.-]+)?$/;
+const PROVIDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** Bounded display identifier; rejects anything that could carry a URL, path, whitespace or credential-like punctuation. */
+export const safeProvider = (value) => typeof value === 'string' && PROVIDER.test(value) ? value : undefined;
 /** A bounded journal, since HTTP hooks can run ahead of the durable event consumer. */
 export class RoutedModels {
     capacity;
@@ -13,13 +17,13 @@ export class RoutedModels {
         this.watermark = Math.max(this.watermark, this.lastClock, now);
         this.lastClock = now;
     }
-    observe(event, phase, at, resolved) {
+    observe(event, phase, at, resolved, resolvedProvider) {
         if (event.kind !== 'primary' || event.model.providerID !== 'omniroute')
             return;
         if (at < this.lastClock)
             this.reset(at);
         this.lastClock = at;
-        this.observations.push({ session: event.sessionID, provider: event.model.providerID, model: event.model.id, agent: event.agent, at, phase, resolved });
+        this.observations.push({ session: event.sessionID, provider: event.model.providerID, model: event.model.id, agent: event.agent, at, phase, resolved, resolvedProvider });
         if (this.observations.length > this.capacity) {
             const removed = this.observations.shift();
             this.watermark = Math.max(this.watermark, removed.at);
@@ -27,11 +31,15 @@ export class RoutedModels {
     }
     request(event, at = Date.now()) { this.observe(event, 'request', at); }
     response(event, at = Date.now()) {
-        const value = event.response.ok ? event.response.headers.get('x-omniroute-model') : null;
-        const resolved = value && /^[\w.-]+(?:\/[\w.-]+)?$/.test(value) && value.length <= 100 ? value : undefined;
-        this.observe(event, 'response', at, resolved);
+        const ok = event.response.ok;
+        const value = ok ? event.response.headers.get('x-omniroute-model') : null;
+        const resolved = value && MODEL.test(value) && value.length <= 100 ? value : undefined;
+        // The provider is meaningful only alongside a resolved model; never infer it when the header is absent or unsafe.
+        const upstream = resolved && ok ? event.response.headers.get('x-omniroute-provider') : null;
+        this.observe(event, 'response', at, resolved, safeProvider(upstream));
     }
     /** Metadata is best-effort: require a single request/response within the step's host timestamps. */
+    /** Returns the resolved model plus the actual upstream provider, when OmniRoute reported a safe one. */
     resolve(session, step, ended) {
         if (step.model.providerID !== 'omniroute')
             return;
@@ -50,6 +58,6 @@ export class RoutedModels {
             return;
         if (!candidates.every(o => o.provider === step.model.providerID && o.model === step.model.id && o.agent === step.agent))
             return;
-        return response.resolved;
+        return response.resolved ? { model: response.resolved, ...(response.resolvedProvider ? { provider: response.resolvedProvider } : {}) } : undefined;
     }
 }

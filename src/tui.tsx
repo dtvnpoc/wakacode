@@ -46,7 +46,7 @@ export default Plugin.define({
               <text fg={context.theme.text.base}>Top models</text>
               <text fg={context.theme.text.muted}>Completed steps since tracker started</text>
               <Show when={s().models.length} fallback={<text fg={context.theme.text.muted}>No model activity yet</text>}>
-                {topModels(s()).map(model => <box flexDirection="row" justifyContent="space-between"><text fg={context.theme.text.base}>{model.name}</text><text fg={context.theme.text.muted}>{model.steps.toLocaleString()}</text></box>)}
+                {topModels(s()).map(model => <box flexDirection="row" justifyContent="space-between" gap={1}><text flexShrink={1} minWidth={0} wrapMode="word" fg={context.theme.text.base}>{model.name}</text><text flexShrink={0} fg={context.theme.text.muted}>{model.steps.toLocaleString()}</text></box>)}
               </Show>
             </box>
             <box flexDirection="column">

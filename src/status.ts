@@ -1,31 +1,37 @@
 import type { TransportConfig } from './transport.ts';
 import type { Heartbeat } from './types.ts';
+import { safeProvider } from './routed-model.ts';
 
 export type Status = {
   tracking: 'starting' | 'disabled' | 'ready' | 'error'; delivery: 'idle' | 'syncing' | 'synced' | 'retrying';
   pending: number; lastSync: number | null; project: string | null; allTimeSeconds: number | null;
   allTimeState: 'loading' | 'ready' | 'unavailable' | 'stale'; allTimeUpdatedAt: number | null;
-  models: { name: string; steps: number }[];
+  models: { name: string; provider?: string; steps: number }[];
 };
 export function createStatus(fetcher: typeof fetch = fetch) {
   const state: Pick<Status, 'tracking' | 'delivery' | 'pending' | 'lastSync'> = { tracking: 'starting', delivery: 'idle', pending: 0, lastSync: null };
   let config: TransportConfig | undefined; let generation = 0;
   const cache = new Map<string, { attempted: number; active?: Promise<void>; totals?: Map<string, number>; updatedAt: number | null; state: Status['allTimeState'] }>();
   const controllers = new Set<AbortController>();
-  const models = new Map<string, Map<string, number>>();
+  const models = new Map<string, Map<string, { name: string; provider?: string; steps: number }>>();
   function safeName(value: unknown): value is string {
     return typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\\/\x00-\x1f]/.test(value) && (!config?.apiKey || !value.includes(config.apiKey));
   }
   function configure(value?: TransportConfig) {
     for (const controller of controllers) controller.abort(); controllers.clear(); config = value; generation++; cache.clear(); models.clear();
   }
-  function record(h: Heartbeat) {
+  function record(h: Heartbeat, rawProvider?: string) {
     const model = h.ai_model;
     if (!safeName(h.project) || typeof model !== 'string' || model.length > 200 || !/^[\w.-]+(?:\/[\w.-]+)?$/.test(model) || (config?.apiKey && model.includes(config.apiKey)) || !('ai_input_tokens' in h || 'ai_output_tokens' in h || 'ai_cached_input_tokens' in h)) return;
     let project = models.get(h.project);
     if (!project) { if (models.size >= 100) return; models.set(h.project, project = new Map()); }
-    if (!project.has(model) && project.size >= 50) return;
-    project.set(model, (project.get(model) ?? 0) + 1);
+    // An unsafe provider only loses its label; the raw model usage still counts.
+    const safe = safeProvider(rawProvider);
+    const provider = safe && !(config?.apiKey && safe.includes(config.apiKey)) ? safe : undefined;
+    const id = JSON.stringify([model, provider ?? null]);
+    const item = project.get(id);
+    if (!item && project.size >= 50) return;
+    if (item) item.steps++; else project.set(id, { name: model, ...(provider ? { provider } : {}), steps: 1 });
   }
   function isWakaTime(value?: TransportConfig) {
     try { return !!value && new URL(value.apiUrl).hostname.toLowerCase() === 'api.wakatime.com'; } catch { return false; }
@@ -91,7 +97,7 @@ export function createStatus(fetcher: typeof fetch = fetch) {
     const entry = name ? cache.get(waka ? name : '') : undefined;
     return { ...state, project: name, allTimeSeconds: name && entry?.totals ? entry.totals.get(name) ?? 0 : null,
       allTimeState: entry?.state ?? 'unavailable', allTimeUpdatedAt: entry?.updatedAt ?? null,
-      models: name ? [...(models.get(name) ?? new Map())].map(([name, steps]) => ({ name, steps })).sort((a, b) => b.steps - a.steps || a.name.localeCompare(b.name)) : [] };
+      models: name ? [...(models.get(name)?.values() ?? [])].map(item => ({ ...item })).sort((a, b) => b.steps - a.steps || a.name.localeCompare(b.name) || (a.provider ?? '').localeCompare(b.provider ?? '')) : [] };
   }
   return { state, configure, record, snapshot };
 }

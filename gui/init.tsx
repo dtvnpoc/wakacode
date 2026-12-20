@@ -177,7 +177,7 @@ export default plugin.defineWindow(ctx => {
                       {models.map(model => {
                         const pct = Math.round((model.steps / maxSteps) * 100);
                         return (
-                          <col key={model.name} pad={6} fill="surface-1" gap={3}>
+                          <col key={model.key} pad={6} fill="surface-1" gap={3}>
                             <row justify="between" align="center">
                               <text weight="medium" size={11}>{model.name}</text>
                               <text color="text-weak" size={11}>{model.steps.toLocaleString()}</text>
