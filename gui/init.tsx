@@ -1,5 +1,5 @@
 import plugin from '@opencode/plugin';
-import { parseStatus, allTime, lastSync, topModels, relativeTime, type DisplayStatus } from './status-view';
+import { parseStatus, allTime, lastSync, allModels, relativeTime, type DisplayStatus } from './status-view';
 
 function trackingLabel(s: DisplayStatus | undefined, unavailable: boolean): string {
   if (unavailable) return 'Unavailable';
@@ -135,7 +135,7 @@ export default plugin.defineWindow(ctx => {
     render: view => {
       const s = data;
       return view.Memo('status', changed.Version(), () => {
-        const models = s ? topModels(s) : [];
+        const models = s ? allModels(s) : [];
         const maxSteps = models.length ? Math.max(...models.map(m => m.steps), 1) : 1;
         const statusLabel = trackingLabel(s, unavailable);
 
@@ -166,30 +166,32 @@ export default plugin.defineWindow(ctx => {
                   {s.allTimeUpdatedAt !== null ? <text color="text-weak" size={11}>{`Updated ${relativeTime(s.allTimeUpdatedAt)}`}</text> : null}
                 </col>
 
-                {/* Top Models section */}
+                {/* Model rankings */}
                 <col gap={6}>
                   <row justify="between" align="center">
-                    <text weight="semibold" size={12}>Top Models</text>
+                    <text weight="semibold" size={12}>Models</text>
                     <text color="text-weak" size={11}>Steps</text>
                   </row>
                   {models.length ? (
-                    <col gap={4}>
-                      {models.map(model => {
-                        const pct = Math.round((model.steps / maxSteps) * 100);
-                        return (
-                          <col key={model.key} pad={6} fill="surface-1" gap={3}>
-                            <row justify="between" align="center">
-                              <text weight="medium" size={11}>{model.name}</text>
-                              <text color="text-weak" size={11}>{model.steps.toLocaleString()}</text>
-                            </row>
-                            {models.length > 1 ? (
-                              <row h={3} w="full" fill="surface-2">
-                                <row h={3} w={`${pct}%`} fill="accent" />
+                    <col maxH={184} scrollY w="full">
+                      <col gap={4}>
+                        {models.map(model => {
+                          const pct = Math.round((model.steps / maxSteps) * 100);
+                          return (
+                            <col key={model.key} pad={6} fill="surface-1" gap={3}>
+                              <row justify="between" align="center">
+                                <text weight="medium" size={11}>{model.name}</text>
+                                <text color="text-weak" size={11}>{model.steps.toLocaleString()}</text>
                               </row>
-                            ) : null}
-                          </col>
-                        );
-                      })}
+                              {models.length > 1 ? (
+                                <row h={3} w="full" fill="surface-2">
+                                  <row h={3} w={`${pct}%`} fill="accent" />
+                                </row>
+                              ) : null}
+                            </col>
+                          );
+                        })}
+                      </col>
                     </col>
                   ) : (
                     <text color="text-weak" size={12}>No model completion activity recorded yet.</text>

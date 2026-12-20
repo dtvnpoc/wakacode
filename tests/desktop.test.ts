@@ -42,7 +42,7 @@ test('Desktop titlebar, sidebar and dialog follow the viewed project without int
     Server: { IsLive: () => live, Connected: { Connect(fn: typeof connected) { connected = fn; } },
       RpcAsync: async (_id: string, _method: string, _input: unknown, options: { directory?: string; server?: string }) => {
         requests.push(options);
-        const output = options.directory === '/example' ? display : { ...display, project: 'next', allTimeSeconds: 3180 };
+        const output = options.directory === '/example' ? display : options.directory === '/multi' ? multiModelDisplay : { ...display, project: 'next', allTimeSeconds: 3180 };
         if (holdRequest) await new Promise<void>(resolve => { completeRequest = resolve; });
         return { ok: true, json: { output } };
       } },
@@ -93,9 +93,9 @@ test('Desktop titlebar, sidebar and dialog follow the viewed project without int
   assert.match(detail, /subq-savant-1\.4-free \(subq\)/);
   const parsed = helpers.parseStatus({ ...display, models: [{ name: 'gpt-5', provider: 'openai', steps: 4 }, { name: 'gpt-5', provider: 'azure', steps: 3 }, { name: 'legacy', steps: 2 }] });
   assert.ok(parsed);
-  const ranked = helpers.topModels(parsed);
-  assert.deepEqual(ranked.map(m => m.name), ['gpt-5 (openai)', 'gpt-5 (azure)', 'legacy']);
-  assert.equal(new Set(ranked.map(m => m.key)).size, 3);
+  const ranked = helpers.allModels(parsed);
+  assert.deepEqual(ranked.map((m: { name: string }) => m.name), ['gpt-5 (openai)', 'gpt-5 (azure)', 'legacy']);
+  assert.equal(new Set(ranked.map((m: { key: string }) => m.key)).size, 3);
   assert.equal(helpers.parseStatus({ ...display, models: [{ name: 'gpt-5', provider: 'https://secret.invalid', steps: 1 }] }), undefined);
   assert.match(detail, /Last sync: 1m ago/);
   assert.doesNotMatch(detail, /\d{4}-\d\d-\d\dT|tokens/i);
@@ -125,8 +125,35 @@ test('Desktop titlebar, sidebar and dialog follow the viewed project without int
   assert.equal(requests.at(-1)?.directory, '/example');
   assert.match(JSON.stringify(titlebar.render(view, oldProps)), /8m/);
   assert.match(render(dialogs[0]!), /8m/);
+  // Test scrolling list with > 5 models
+  const multiModelDisplay: helpers.DisplayStatus = {
+    ...display,
+    project: 'multi-proj',
+    models: [
+      { name: 'model-a', provider: 'prov-a', steps: 10 },
+      { name: 'model-b', provider: 'prov-b', steps: 9 },
+      { name: 'model-c', provider: 'prov-c', steps: 8 },
+      { name: 'model-d', provider: 'prov-d', steps: 7 },
+      { name: 'model-e', provider: 'prov-e', steps: 6 },
+      { name: 'model-f', provider: 'prov-f', steps: 5 },
+    ],
+  };
+  directory = '/multi';
+  routed = { directory, serverId: 'local' };
+  routeChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  const multiDetail = render(dialogs[0]!);
+  assert.match(multiDetail, /"scrollY":true/);
+  let previous = -1;
+  for (const model of multiModelDisplay.models) {
+    const index = multiDetail.indexOf(`${model.name} (${model.provider})`);
+    assert.ok(index > previous);
+    previous = index;
+  }
+  assert.equal(helpers.topModels(multiModelDisplay).length, 5);
+
   live = false;
   connected(false);
-  assert.match(JSON.stringify(titlebar.render(view, oldProps)), /Unavailable/);
+  assert.match(render(titlebar), /Unavailable/);
   assert.doesNotMatch(render(dialogs[0]!), /8m/);
 });

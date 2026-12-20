@@ -56,11 +56,14 @@ export function relativeTime(ms: number | null, now = Date.now()): string {
 export function lastSync(s: DisplayStatus): string {
   return relativeTime(s.lastSync);
 }
-export function topModels(s: DisplayStatus) {
+export function allModels(s: DisplayStatus) {
   const shorten = (value: string, max: number) => value.length > max ? value.slice(0, max - 1) + '…' : value;
-  return s.models.slice().sort((a,b) => b.steps - a.steps || a.name.localeCompare(b.name) || (a.provider ?? '').localeCompare(b.provider ?? '')).slice(0,5).map(m => ({
+  return s.models.slice().sort((a,b) => b.steps - a.steps || a.name.localeCompare(b.name) || (a.provider ?? '').localeCompare(b.provider ?? '')).map(m => ({
     key: JSON.stringify([m.name, m.provider]),
     name: m.provider ? `${shorten(m.name, 32)} (${shorten(m.provider, 20)})` : shorten(m.name, 32),
     steps: m.steps,
   }));
+}
+export function topModels(s: DisplayStatus) {
+  return allModels(s).slice(0,5);
 }
