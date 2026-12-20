@@ -25,7 +25,7 @@ Remove any other WakaTime plugin to avoid duplicate tracking. Use `/reload` if n
 
 ## Features
 
-- TUI sidebar, footer status, and `/wakacode`; Desktop title bar and activity dialog.
+- Project activity in both sidebars. Open details with `/wakacode` or the Desktop title bar.
 - All-time project coding time, top models by recorded steps since tracker start, and sync status.
 - AI token usage, prompt lengths, file activity, line changes, language, Git branch, and dependencies.
 - Nested subagents grouped under their root project's name.

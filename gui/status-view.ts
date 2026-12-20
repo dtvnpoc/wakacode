@@ -42,8 +42,18 @@ export function allTime(s: DisplayStatus): string {
   if (s.allTimeSeconds === null || s.allTimeState === 'unavailable') return 'Unavailable';
   return `${duration(s.allTimeSeconds)}${s.allTimeState === 'stale' ? ' (stale)' : ''}`;
 }
+export function relativeTime(ms: number | null, now = Date.now()): string {
+  if (ms === null) return 'Not yet';
+  const diffSec = Math.max(0, Math.floor((now - ms) / 1000));
+  if (diffSec < 60) return 'just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return `${Math.floor(diffHr / 24)}d ago`;
+}
 export function lastSync(s: DisplayStatus): string {
-  return s.lastSync === null ? 'Not yet' : new Date(s.lastSync).toLocaleString();
+  return relativeTime(s.lastSync);
 }
 export function topModels(s: DisplayStatus) {
   return s.models.slice().sort((a,b) => b.steps - a.steps || a.name.localeCompare(b.name)).slice(0,5).map(m => ({ name: m.name.length > 32 ? m.name.slice(0,31) + '…' : m.name, steps: m.steps }));
