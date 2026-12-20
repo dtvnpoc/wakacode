@@ -1,4 +1,4 @@
-import { safeProvider } from "./routed-model.js";
+import { safeProvider } from "./model-route.js";
 export function createStatus(fetcher = fetch) {
     const state = { tracking: 'starting', delivery: 'idle', pending: 0, lastSync: null };
     let config;

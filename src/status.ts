@@ -1,6 +1,6 @@
 import type { TransportConfig } from './transport.ts';
 import type { Heartbeat } from './types.ts';
-import { safeProvider } from './routed-model.ts';
+import { safeProvider } from './model-route.ts';
 
 export type Status = {
   tracking: 'starting' | 'disabled' | 'ready' | 'error'; delivery: 'idle' | 'syncing' | 'synced' | 'retrying';

@@ -30,6 +30,11 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
     res.writeHead(201, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ responses: body.map(() => [{ data: null }, 201]) }));
   });
+  const key = Symbol.for('opencode.resolved-models.v1');
+  const registry = new Map([[JSON.stringify(['router', dir, null]), new Set([(step: {sessionID: string; messageID: string; eventID: string}) =>
+    step.sessionID === 'ses_mock' && step.messageID === 'assistant-1' && step.eventID === 'evt3' ? { model: 'gpt-6.2-sol', provider: 'upstream' } : undefined])]]);
+  const globals = globalThis as typeof globalThis & { [key]?: typeof registry };
+  const previous = globals[key]; globals[key] = registry;
   let cleanup: Plugin.Cleanup | void = undefined;
   try {
     await new Promise<void>(resolve => api.listen(0, '127.0.0.1', resolve));
@@ -40,11 +45,9 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
     await writeFile(join(dir, '.wakatime.cfg'), `[settings]\napi_key = mock-key\napi_url = http://127.0.0.1:${address.port}/api\n`);
     await writeFile(join(dir, '.wakatime-project'), 'example\nmain\n');
     const location = { directory: dir };
-    const model = { providerID: 'omniroute', id: 'omo-orchestrator' };
+    const model = { providerID: 'router', id: 'combo' };
     const sessionID = 'ses_mock';
     const turn = { sessionID, assistantMessageID: 'assistant-1' };
-    let now = 0;
-    const hooks = new Map<string, (event: unknown) => void>();
     let done!: () => void;
     const seen = new Promise<void>(resolve => { done = resolve; });
     let status!: () => Promise<import('../src/status.js').Status>;
@@ -53,36 +56,13 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
       app: { version: '2.6.6' },
       session: {
         get: async () => ({ id: sessionID, location, model }),
-        hook: async (name: string, callback: (event: unknown) => void, options: { providerID: string }) => {
-          assert.equal(options.providerID, 'omniroute');
-          hooks.set(name, callback);
-          return { dispose: async () => { hooks.delete(name); } };
-        },
       },
       rpc: { register: async (_: unknown, handlers: { status: typeof status }) => {
         status = handlers.status;
         return { dispose: async () => {} };
       } },
       event: { async *subscribe({ signal }: { signal: AbortSignal }) {
-        now = Date.now() + 1;
-        const scope = { sessionID, model, agent: 'build', kind: 'primary' };
-        const request = new Request('https://router.invalid/v1/chat/completions', { headers: { Authorization: 'Bearer private-gateway-key' } });
-        // The native response hook precedes the lazily published StepStarted event.
-        // Use deterministic clock ticks for the observation window, independent of scheduling.
-        const clock = Date.now;
-        try {
-          Date.now = () => now + 1;
-          hooks.get('http.request')!({ ...scope, request });
-          Date.now = () => now + 2;
-          const wire = [
-            'data: {"model":"keepalive","choices":[]}\n\n',
-            'data: {"model":"gpt-6.2-sol","choices":[{"delta":{"content":"private response body"}}]}\n\n',
-            'data: [DONE]\n\n',
-          ].join('');
-          const responseEvent = { ...scope, request, response: new Response(wire, { headers: { 'content-type': 'text/event-stream' } }) };
-          hooks.get('http.response')!(responseEvent);
-          assert.equal(await responseEvent.response.text(), wire);
-        } finally { Date.now = clock; }
+        const now = Date.now();
         yield { id: 'evt1', created: now, location, type: 'session.execution.started', data: { sessionID } };
         yield { id: 'evt2', created: now + 3, location, type: 'session.step.started', data: { ...turn, model, started: now, agent: 'build' } };
         yield { id: 'evt3', created: now + 4, location, type: 'session.step.ended', data: { ...turn, finish: 'stop', cost: 0, tokens: { input: 23, output: 7, reasoning: 3, cache: { read: 8, write: 4 } } } };
@@ -107,7 +87,7 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
     assert.ok(display);
     assert.equal(allTime(display), '100h 0m');
     assert.match(title(display, false), /100h 0m/);
-    assert.deepEqual(snapshot.models, [{ name: 'gpt-6.2-sol', steps: 1 }]);
+    assert.deepEqual(snapshot.models, [{ name: 'gpt-6.2-sol', provider: 'upstream', steps: 1 }]);
     assert.doesNotMatch(JSON.stringify(snapshot), /tokens|mock-key/i);
     assert.ok(reads.some(path => path.includes('/stats/today') || path.includes('/status_bar/today') || path.includes('/stats')));
     await cleanup();
@@ -127,10 +107,9 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
     assert.equal(usage[0]?.ai_model, 'gpt-6.2-sol');
     assert.match(usage[0]?.user_agent ?? '', /gpt\/6\.2-sol/);
     assert.ok(!('provider' in (usage[0] ?? {})) && !('modelProvider' in (usage[0] ?? {})));
-    assert.doesNotMatch(JSON.stringify(requests), /openai/);
-    assert.doesNotMatch(JSON.stringify(requests), /private-gateway-key|private response body/);
-    assert.equal(hooks.size, 0);
+    assert.doesNotMatch(JSON.stringify(requests), /upstream/);
   } finally {
+    if (previous) globals[key] = previous; else delete globals[key];
     await cleanup?.();
     await new Promise<void>(resolve => api.close(() => resolve()));
     if (original.home === undefined) delete process.env.WAKATIME_HOME; else process.env.WAKATIME_HOME = original.home;

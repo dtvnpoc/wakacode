@@ -1,7 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import type { OpenCodeEvent, SessionInfo } from "@opencode/client";
 import type { Heartbeat, Log, RecordEntry } from "./types.ts";
-import { safeProvider, type RoutedModels } from "./routed-model.ts";
+import { safeProvider, resolveModel } from "./model-route.ts";
 
 type Metadata = Partial<Heartbeat> & { entity: string; type: "file" | "app" };
 export interface TrackerOptions {
@@ -13,7 +13,6 @@ export interface TrackerOptions {
   emit: (entry: RecordEntry) => Promise<void>;
   getSession: (id: string) => Promise<SessionInfo>;
   log: Log;
-  routedModels?: RoutedModels;
 }
 type Step = { model: { id: string; providerID: string }; agent: string; started: number; firstOutput: number };
 type Tool = { name: string; called: boolean; file?: string };
@@ -53,7 +52,7 @@ export class Tracker {
     if (!Number.isFinite(options.intervalMs) || options.intervalMs <= 0) throw new Error("intervalMs must be positive");
     this.staleMs = Math.max(options.intervalMs * 2, 5 * 60_000);
   }
-  reset(): void { this.sessions.clear(); this.options.routedModels?.reset(); }
+  reset(): void { this.sessions.clear(); }
   private state(id: string): Active {
     let state = this.sessions.get(id);
     if (!state) {
@@ -178,8 +177,8 @@ export class Tracker {
       case "session.step.ended": {
         const tokens = e.data.tokens;
         const step = state.steps.get(e.data.assistantMessageID);
-        const route = step && this.options.routedModels?.resolve(session, step, now);
-        // A resolved model without a provider header must not borrow the OmniRoute alias as its provider.
+        const route = step && resolveModel(e.location, { ...step, sessionID: session, messageID: e.data.assistantMessageID, eventID: e.id, ended: now });
+        // A route without upstream provider metadata must not borrow the router name.
         const model = step && (route?.model ?? step.model.id);
         const provider = route ? route.provider : step && safeProvider(step.model.providerID);
         const input = count(tokens.input), write = count(tokens.cache.write), read = count(tokens.cache.read);
