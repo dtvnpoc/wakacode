@@ -1,0 +1,118 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { resolve, sep } from "node:path";
+import type { OpenCodeEvent, SessionInfo, SessionExecutionStarted, SessionStepStarted, SessionStepEnded, SessionToolInputStarted, SessionToolCalled, SessionToolSuccess, SessionInboxEnqueued, SessionInboxDelivered, PermissionAsked, PermissionReplied, FormCreated, FormReplied, SessionExecutionSucceeded } from "@opencode/client";
+import { Tracker } from "../src/tracker.js";
+import type { RecordEntry } from "../src/types.js";
+
+const root = resolve("tracker-project");
+const durable = { aggregateID: "s", seq: 1, version: 1 as const };
+const base = (id: string, created: number) => ({ id, created, durable, location: { directory: root } });
+function setup() {
+  const records: RecordEntry[] = [];
+  const lookups: string[] = [];
+  const tracker = new Tracker({ hostVersion: "2.6.6", intervalMs: 60_000, subscriptionPlan: "pro", log: () => {},
+    userAgent: (version, model) => `${version}:${model ?? "none"}`,
+    getSession: async id => ({ id, location: { directory: root } }) as SessionInfo,
+    resolveMetadata: async (directory, file) => {
+      lookups.push(`${directory}|${file ?? "app"}`);
+      if (file && !(file.startsWith(directory + sep))) return undefined;
+      return { entity: file ?? "OpenCode", type: file ? "file" : "app", project: "project" };
+    },
+    emit: async entry => { records.push(entry); },
+  });
+  return { tracker, records, lookups };
+}
+const start = (id = "start", at = 1_000): SessionExecutionStarted => ({ ...base(id, at), type: "session.execution.started", data: { sessionID: "s" } });
+const step = (id: string, message: string, model: string, at: number): SessionStepStarted => ({ ...base(id, at), type: "session.step.started", data: { sessionID: "s", assistantMessageID: message, agent: "agent", model: { id: model, providerID: "provider" }, started: at } });
+const endStep = (id: string, message: string, at: number): SessionStepEnded => ({ ...base(id, at), type: "session.step.ended", data: { sessionID: "s", assistantMessageID: message, finish: "stop", cost: 0, tokens: { input: 100, output: 20, reasoning: 3, cache: { read: 40, write: 5 } } } });
+const declared = (id: string, name: string, call = "call"): SessionToolInputStarted => ({ ...base(id, 3_000), type: "session.tool.input.started", data: { sessionID: "s", assistantMessageID: "m", id: call, name } });
+const called = (id: string, call = "call"): SessionToolCalled => ({ ...base(id, 4_000), type: "session.tool.called", data: { sessionID: "s", assistantMessageID: "m", id: call, input: { content: "secret source" }, executed: false } });
+const success = (id: string, call = "call"): SessionToolSuccess => ({ ...base(id, 5_000), durable: { ...durable, version: 2 }, type: "session.tool.success", data: { sessionID: "s", assistantMessageID: "m", id: call, content: [{ type: "text", text: "secret result" }], executed: false, metadata: { files: [{ file: "a.ts", patch: "secret patch", additions: 4, deletions: 2, status: "modified" }, { file: "b.ts", patch: "secret patch", additions: 1, deletions: 0, status: "added" }] } } });
+
+test("incremental step usage uses the matching step model and deduplicates", async () => {
+  const { tracker, records } = setup();
+  await tracker.event(start());
+  await tracker.event(step("step1", "m1", "model-one", 2_000));
+  await tracker.event(step("step2", "m2", "model-two", 2_100));
+  const first = endStep("end1", "m1", 3_000);
+  await tracker.event(first); await tracker.event(first);
+  await tracker.event(endStep("end2", "m2", 4_000));
+  const usage = records.filter(r => r.heartbeat.ai_input_tokens !== undefined);
+  assert.equal(usage.length, 2);
+  assert.deepEqual(usage.map(r => [r.heartbeat.ai_model, r.heartbeat.ai_input_tokens, r.heartbeat.ai_cached_input_tokens, r.heartbeat.ai_output_tokens]), [["model-one", 105, 40, 23], ["model-two", 105, 40, 23]]);
+  assert.equal(usage[0]?.heartbeat.user_agent, "2.6.6:model-one");
+  tracker.reset(); await tracker.event(first); assert.equal(records.length, 3);
+});
+
+test("correlated successful edits emit per-file structured diffs, not content", async () => {
+  const { tracker, records } = setup();
+  await tracker.event(start()); await tracker.event(step("step", "m", "model", 2_000));
+  await tracker.event(declared("decl", "apply_patch")); await tracker.event(called("call-event"));
+  const done = success("success"); await tracker.event(done); await tracker.event(done);
+  const writes = records.filter(r => r.heartbeat.is_write);
+  assert.deepEqual(writes.map(r => [r.id, r.heartbeat.entity, r.heartbeat.line_additions, r.heartbeat.line_deletions, r.heartbeat.ai_line_changes]), [["event:success:0", resolve(root, "a.ts"), 4, 2, 2], ["event:success:1", resolve(root, "b.ts"), 1, 0, 1]]);
+  await tracker.event(declared("other", "bash", "other")); await tracker.event(called("other-call", "other")); await tracker.event(success("other-success", "other"));
+  await tracker.event(success("unmatched", "missing"));
+  assert.equal(records.filter(r => r.heartbeat.is_write).length, 2);
+  assert.doesNotMatch(JSON.stringify(records), /secret/);
+});
+
+test("prompt length only for delivered user prompts, never synthetic or content", async () => {
+  const { tracker, records } = setup();
+  const enqueued: SessionInboxEnqueued = { ...base("enqueue", 1_000), type: "session.inbox.enqueued", data: { sessionID: "s", inboxID: "inbox", item: { type: "user", delivery: "queue", payload: { text: "private prompt😀" } } } };
+  const delivered: SessionInboxDelivered = { ...base("deliver", 2_000), type: "session.inbox.delivered", data: { sessionID: "s", inboxID: "inbox" } };
+  await tracker.event(enqueued); await tracker.event(delivered); await tracker.event(delivered);
+  const synthetic: SessionInboxEnqueued = { ...base("syn", 3_000), type: "session.inbox.enqueued", data: { sessionID: "s", inboxID: "syn", item: { type: "synthetic", delivery: "queue", payload: { text: "secret synthetic" } } } };
+  await tracker.event(synthetic); await tracker.event({ ...delivered, id: "deliver-syn", data: { sessionID: "s", inboxID: "syn" } });
+  assert.equal(records.length, 1); assert.equal(records[0]?.heartbeat.ai_prompt_length, 15); assert.doesNotMatch(JSON.stringify(records), /private|secret/);
+});
+
+test("only active execution ticks, waits pause, stale and reconnect stop", async () => {
+  const { tracker, records } = setup();
+  await tracker.tick(1_000); await tracker.event(start()); await tracker.tick(61_000);
+  const ask: PermissionAsked = { id: "ask", created: 62_000, type: "permission.asked", location: { directory: root }, data: { id: "p", sessionID: "s", action: "edit", resources: [] } };
+  const form: FormCreated = { id: "form", created: 63_000, type: "form.created", location: { directory: root }, data: { form: { id: "f", sessionID: "s", title: "question", fields: [{ type: "string", key: "x" }] } } };
+  await tracker.event(ask); await tracker.event(form); const paused = records.length; await tracker.tick(200_000); assert.equal(records.length, paused);
+  const reply: PermissionReplied = { id: "reply", created: 200_000, type: "permission.replied", data: { sessionID: "s", requestID: "p", reply: "once" } };
+  await tracker.event(reply); assert.equal(records.length, paused);
+  const answer: FormReplied = { id: "answer", created: 201_000, type: "form.replied", data: { id: "f", sessionID: "s", answer: {} } };
+  await tracker.event(answer); assert.equal(records.length, paused + 1);
+  await tracker.tick(262_000); assert.equal(records.length, paused + 2);
+  await tracker.tick(600_001); assert.equal(records.length, paused + 2);
+  const terminal: SessionExecutionSucceeded = { ...base("end", 600_002), type: "session.execution.succeeded", data: { sessionID: "s" } };
+  await tracker.event(terminal); await tracker.tick(700_000); assert.equal(records.length, paused + 2);
+  tracker.reset(); await tracker.tick(710_000); assert.equal(records.length, paused + 2);
+});
+
+test("missing location resolves only the same session and untrusted file is rejected by metadata", async () => {
+  const { tracker, records, lookups } = setup();
+  const missing: OpenCodeEvent = { ...start(), location: undefined };
+  await tracker.event(missing); await tracker.event(step("step", "m", "model", 2_000));
+  await tracker.event(declared("decl", "edit")); await tracker.event(called("call"));
+  const result = success("write"); result.data.metadata = { files: [{ file: "../outside.ts", additions: 1, deletions: 0 }] };
+  await tracker.event(result);
+  assert.equal(records.length, 1); assert.ok(lookups.every(value => value.startsWith(root + "|")));
+});
+
+test("successful read is a non-write file heartbeat", async () => {
+  const { tracker, records } = setup();
+  await tracker.event(start()); await tracker.event(step("step", "m", "model", 2_000));
+  await tracker.event(declared("decl", "read"));
+  const call = called("call"); call.data.input = { filePath: "a.ts" };
+  await tracker.event(call); await tracker.event(success("read"));
+  assert.equal(records.at(-1)?.heartbeat.entity, resolve(root, "a.ts"));
+  assert.equal(records.at(-1)?.heartbeat.is_write, false);
+  assert.equal(records.at(-1)?.heartbeat.ai_line_changes, undefined);
+});
+
+test("invalid token fields are omitted and unknown step model is not guessed", async () => {
+  const { tracker, records } = setup();
+  await tracker.event(start()); await tracker.event(step("other-step", "other", "wrong-model", 2_000));
+  const done = endStep("invalid", "missing", 3_000);
+  done.data.tokens = { input: -1, output: 10, reasoning: 2, cache: { read: Number.NaN, write: 5 } };
+  await tracker.event(done);
+  const hb = records.at(-1)!.heartbeat;
+  assert.equal(hb.ai_model, undefined); assert.equal(hb.user_agent, "2.6.6:none");
+  assert.equal(hb.ai_input_tokens, undefined); assert.equal(hb.ai_cached_input_tokens, undefined); assert.equal(hb.ai_output_tokens, 12);
+});

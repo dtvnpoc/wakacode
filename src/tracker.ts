@@ -1,0 +1,228 @@
+import { isAbsolute, resolve } from "node:path";
+import type { OpenCodeEvent, SessionInfo } from "@opencode/client";
+import type { Heartbeat, Log, RecordEntry } from "./types.ts";
+
+type Metadata = Partial<Heartbeat> & { entity: string; type: "file" | "app" };
+export interface TrackerOptions {
+  hostVersion: string;
+  intervalMs: number;
+  subscriptionPlan?: string;
+  resolveMetadata: (directory: string, file?: string) => Promise<Metadata | undefined>;
+  userAgent: (hostVersion: string, model?: string) => string;
+  emit: (entry: RecordEntry) => Promise<void>;
+  getSession: (id: string) => Promise<SessionInfo>;
+  log: Log;
+}
+type Tool = { name: string; called: boolean; file?: string };
+type Active = {
+  directory?: string;
+  running: boolean;
+  lastActivity: number;
+  lastHeartbeat?: number;
+  anchor: string;
+  file?: string;
+  model?: string;
+  steps: Map<string, string>;
+  tools: Map<string, Tool>;
+  waits: Set<string>;
+  prompts: Map<string, number>;
+};
+const key = (message: string, call: string) => JSON.stringify([message, call]);
+const count = (value: unknown): number | undefined => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+/** Projects V2 events without retaining prompt, diff, tool input, or output text.
+ * App-only AI heartbeats are valid WakaTime records, but Wakapi excludes app
+ * entities from duration totals; file activity is used only when actually known.
+ */
+export class Tracker {
+  private sessions = new Map<string, Active>();
+  private seen = new Set<string>();
+  private emitted = new Set<string>();
+  private readonly staleMs: number;
+  private remember(set: Set<string>, value: string): void {
+    set.add(value);
+    if (set.size > 20_000) set.delete(set.values().next().value!);
+  }
+  private readonly options: TrackerOptions;
+  constructor(options: TrackerOptions) {
+    this.options = options;
+    if (!Number.isFinite(options.intervalMs) || options.intervalMs <= 0) throw new Error("intervalMs must be positive");
+    this.staleMs = Math.max(options.intervalMs * 2, 5 * 60_000);
+  }
+  reset(): void { this.sessions.clear(); }
+  private state(id: string): Active {
+    let state = this.sessions.get(id);
+    if (!state) {
+      state = { running: false, lastActivity: 0, anchor: "", steps: new Map(), tools: new Map(), waits: new Set(), prompts: new Map() };
+      if (this.sessions.size >= 2_000) this.sessions.delete(this.sessions.keys().next().value!);
+      this.sessions.set(id, state);
+    }
+    return state;
+  }
+  private async directory(id: string, state: Active, location?: { directory: string }): Promise<string | undefined> {
+    if (location?.directory && isAbsolute(location.directory)) {
+      if (state.directory && state.directory !== location.directory) state.file = undefined;
+      return state.directory = location.directory;
+    }
+    if (state.directory) return state.directory;
+    try {
+      const info = await this.options.getSession(id);
+      if (info.id === id && isAbsolute(info.location.directory)) return state.directory = info.location.directory;
+    } catch { this.options.log("Unable to resolve session location; activity skipped."); }
+    return undefined;
+  }
+  private async record(id: string, session: string, state: Active, time: number, extra: Partial<Heartbeat> = {}, file = state.file): Promise<boolean> {
+    if (this.emitted.has(id)) return true;
+    if (!state.directory || !Number.isFinite(time)) return false;
+    const metadata = await this.options.resolveMetadata(state.directory, file);
+    if (!metadata) return false;
+    const heartbeat: Heartbeat = {
+      ...metadata, category: "ai coding", time: time / 1000,
+      ai_session: session, ...(state.model ? { ai_model: state.model } : {}),
+      ...(this.options.subscriptionPlan ? { ai_subscription_plan: this.options.subscriptionPlan } : {}),
+      ...extra, user_agent: this.options.userAgent(this.options.hostVersion, Object.hasOwn(extra, "ai_model") ? extra.ai_model : state.model),
+    };
+    if (heartbeat.ai_model === undefined) delete heartbeat.ai_model;
+    await this.options.emit({ id, heartbeat });
+    this.remember(this.emitted, id);
+    return true;
+  }
+  private async pulse(eventID: string, session: string, state: Active, time: number): Promise<void> {
+    if (await this.record(`event:${eventID}:0`, session, state, time)) state.lastHeartbeat = time;
+  }
+  async event(event: OpenCodeEvent): Promise<void> {
+    if (event.type === "server.connected") return;
+    if (this.seen.has(event.id)) return;
+    // RPC's open-ended type prevents discriminated union narrowing, so use the
+    // SDK's concrete event union after rejecting that namespace.
+    if (event.type.startsWith("rpc.")) return;
+    const e = event as Exclude<OpenCodeEvent, { type: `rpc.${string}` } | { type: "server.connected" }>;
+    if (!("sessionID" in e.data) && e.type !== "form.created") return;
+    const session = e.type === "form.created" ? e.data.form.sessionID : (e.data as { sessionID: string }).sessionID;
+    const state = this.state(session);
+    const now = e.created;
+    await this.directory(session, state, e.type === "session.moved" ? e.data.location : e.location);
+    switch (e.type) {
+      case "session.execution.started":
+        state.running = true; state.anchor = e.id; state.lastActivity = now; state.lastHeartbeat = undefined; state.file = undefined;
+        if (!state.waits.size) await this.pulse(e.id, session, state, now);
+        break;
+      case "session.execution.succeeded": case "session.execution.failed": case "session.execution.interrupted": case "session.idle":
+        if (state.running && !state.waits.size && now - state.lastActivity <= this.staleMs && state.lastHeartbeat !== undefined && now > state.lastHeartbeat)
+          await this.pulse(e.id, session, state, now);
+        state.running = false; state.waits.clear(); state.tools.clear(); state.steps.clear();
+        break;
+      case "session.deleted": this.sessions.delete(session); break;
+      case "session.moved": state.file = undefined; break;
+      case "session.model.selected": state.model = e.data.model.id; break;
+      case "session.status":
+        if (e.data.status.type === "idle") { state.running = false; state.waits.clear(); }
+        break;
+      case "session.inbox.enqueued":
+        if (e.data.item.type === "user") state.prompts.set(e.data.inboxID, [...e.data.item.payload.text].length);
+        if (state.prompts.size > 1_000) state.prompts.delete(state.prompts.keys().next().value!);
+        break;
+      case "session.inbox.cancelled": state.prompts.delete(e.data.inboxID); break;
+      case "session.inbox.delivered": {
+        const length = state.prompts.get(e.data.inboxID);
+        if (length !== undefined) {
+          await this.record(`event:${e.id}:0`, session, state, now, { ai_prompt_length: length });
+          state.prompts.delete(e.data.inboxID);
+        }
+        break;
+      }
+      case "session.step.started":
+        state.steps.set(e.data.assistantMessageID, e.data.model.id); state.model = e.data.model.id;
+        if (state.steps.size > 1_000) state.steps.delete(state.steps.keys().next().value!);
+        if (state.running) state.lastActivity = now;
+        break;
+      case "session.step.ended": {
+        const tokens = e.data.tokens;
+        const model = state.steps.get(e.data.assistantMessageID);
+        const input = count(tokens.input), write = count(tokens.cache.write), read = count(tokens.cache.read);
+        const output = count(tokens.output), reasoning = count(tokens.reasoning);
+        await this.record(`event:${e.id}:0`, session, state, now, {
+          ai_model: model,
+          ...(input !== undefined && write !== undefined && count(input + write) !== undefined ? { ai_input_tokens: input + write } : {}),
+          ...(read !== undefined ? { ai_cached_input_tokens: read } : {}),
+          ...(output !== undefined && reasoning !== undefined && count(output + reasoning) !== undefined ? { ai_output_tokens: output + reasoning } : {}),
+        });
+        state.steps.delete(e.data.assistantMessageID);
+        if (state.running) state.lastActivity = now;
+        break;
+      }
+      case "session.tool.input.started":
+        state.tools.set(key(e.data.assistantMessageID, e.data.id), { name: e.data.name, called: false });
+        if (state.tools.size > 1_000) state.tools.delete(state.tools.keys().next().value!);
+        if (state.running) state.lastActivity = now;
+        break;
+      case "session.tool.called": {
+        const tool = state.tools.get(key(e.data.assistantMessageID, e.data.id));
+        if (tool) {
+          tool.called = true;
+          if (tool.name === "read") {
+            const input = object(e.data.input);
+            const file = input?.filePath ?? input?.path;
+            if (typeof file === "string" && file && !file.includes("\0") && !/^[a-z]+:\/\//i.test(file)) tool.file = file;
+          }
+        }
+        if (state.running) state.lastActivity = now;
+        break;
+      }
+      case "session.tool.success": {
+        const toolKey = key(e.data.assistantMessageID, e.data.id);
+        const tool = state.tools.get(toolKey);
+        if (tool?.called && tool.name === "read" && tool.file && state.directory) {
+          const absolute = resolve(state.directory, tool.file);
+          if (await this.record(`event:${e.id}:0`, session, state, now, { is_write: false, ai_model: state.steps.get(e.data.assistantMessageID) }, absolute)) state.file = absolute;
+        }
+        if (tool?.called && ["write", "edit", "patch", "apply_patch"].includes(tool.name) && state.directory) {
+          const metadata = e.data.metadata;
+          const diffs = Array.isArray(metadata?.files) ? metadata.files : metadata?.filediff ? [metadata.filediff] : [];
+          for (let index = 0; index < diffs.length; index++) {
+            const diff = object(diffs[index]);
+            const file = diff?.file ?? diff?.filePath;
+            if (typeof file !== "string" || !file || file.includes("\0") || /^[a-z]+:\/\//i.test(file)) continue;
+            const additions = count(diff?.additions), deletions = count(diff?.deletions);
+            if (additions === undefined || deletions === undefined) continue;
+            const absolute = resolve(state.directory, file);
+            const model = state.steps.get(e.data.assistantMessageID);
+            const ok = await this.record(`event:${e.id}:${index}`, session, state, now, {
+              ai_model: model, is_write: true, line_additions: additions, line_deletions: deletions,
+              ai_line_changes: additions - deletions,
+            }, absolute);
+            if (ok) state.file = absolute;
+          }
+        }
+        state.tools.delete(toolKey);
+        if (state.running) state.lastActivity = now;
+        break;
+      }
+      case "session.tool.failed": state.tools.delete(key(e.data.assistantMessageID, e.data.id)); if (state.running) state.lastActivity = now; break;
+      case "permission.asked": case "form.created": {
+        const wait = e.type === "permission.asked" ? `permission:${e.data.id}` : `form:${e.data.form.id}`;
+        if (state.running && !state.waits.size && now - state.lastActivity <= this.staleMs && state.lastHeartbeat !== undefined && now > state.lastHeartbeat) await this.pulse(e.id, session, state, now);
+        state.waits.add(wait);
+        if (state.waits.size > 1_000) { state.running = false; state.waits.clear(); }
+        break;
+      }
+      case "permission.replied": case "form.replied": case "form.cancelled": {
+        const wait = e.type === "permission.replied" ? `permission:${e.data.requestID}` : `form:${e.data.id}`;
+        const had = state.waits.delete(wait);
+        if (had && !state.waits.size && state.running) { state.lastActivity = now; await this.pulse(e.id, session, state, now); }
+        break;
+      }
+      default: break;
+    }
+    this.remember(this.seen, e.id);
+  }
+  async tick(now = Date.now()): Promise<void> {
+    for (const [session, state] of this.sessions) {
+      if (!state.running || state.waits.size || now < state.lastActivity) continue;
+      if (now - state.lastActivity > this.staleMs) continue;
+      if (state.lastHeartbeat !== undefined && now - state.lastHeartbeat < this.options.intervalMs) continue;
+      if (await this.record(`tick:${state.anchor}:${now}`, session, state, now)) state.lastHeartbeat = now;
+    }
+  }
+}

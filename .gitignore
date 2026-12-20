@@ -1,0 +1,9 @@
+node_modules/
+# dist is committed for install directly from Git (no build hook).
+*.tgz
+*.log
+.env
+.env.*
+.wakatime.cfg
+.npmrc
+.slim/deepwork/

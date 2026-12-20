@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createServer } from 'node:http';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Plugin } from '@opencode/plugin';
+import plugin from '../src/index.js';
+import type { Heartbeat } from '../src/types.js';
+
+test('server plugin delivers a completed model step to a loopback Wakapi endpoint', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wakacode-e2e-'));
+  const original = { home: process.env.WAKATIME_HOME, key: process.env.WAKATIME_API_KEY };
+  const requests: { path?: string; auth?: string; body: Heartbeat[] }[] = [];
+  const api = createServer(async (req, res) => {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    const body = JSON.parse(text) as Heartbeat[];
+    requests.push({ path: req.url, auth: req.headers.authorization, body });
+    res.writeHead(201, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ responses: body.map(() => [{ data: null }, 201]) }));
+  });
+  let cleanup: Plugin.Cleanup | void = undefined;
+  try {
+    await new Promise<void>(resolve => api.listen(0, '127.0.0.1', resolve));
+    const address = api.address();
+    assert.ok(address && typeof address !== 'string');
+    process.env.WAKATIME_HOME = dir;
+    delete process.env.WAKATIME_API_KEY;
+    await writeFile(join(dir, '.wakatime.cfg'), `[settings]\napi_key = mock-key\napi_url = http://127.0.0.1:${address.port}/api\n`);
+    await writeFile(join(dir, '.wakatime-project'), 'example\nmain\n');
+    const location = { directory: dir };
+    const model = { providerID: 'openai', id: 'gpt-5' };
+    const sessionID = 'ses_mock';
+    const turn = { sessionID, assistantMessageID: 'assistant-1' };
+    const now = Date.now();
+    let done!: () => void;
+    const seen = new Promise<void>(resolve => { done = resolve; });
+    const ctx = {
+      app: { version: '2.6.6' },
+      session: { get: async () => ({ id: sessionID, location, model }) },
+      event: { async *subscribe({ signal }: { signal: AbortSignal }) {
+        yield { id: 'evt1', created: now, location, type: 'session.execution.started', data: { sessionID } };
+        yield { id: 'evt2', created: now + 1, location, type: 'session.step.started', data: { ...turn, model, started: now, agent: 'build' } };
+        yield { id: 'evt3', created: now + 2, location, type: 'session.step.ended', data: { ...turn, finish: 'stop', cost: 0, tokens: { input: 23, output: 7, reasoning: 3, cache: { read: 8, write: 4 } } } };
+        yield { id: 'evt4', created: now + 3, location, type: 'session.execution.succeeded', data: { sessionID } };
+        done();
+        if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      } },
+    } as unknown as Plugin.Context;
+    cleanup = await plugin.setup(ctx);
+    assert.ok(cleanup);
+    await Promise.race([seen, new Promise((_, reject) => setTimeout(() => reject(new Error('No events consumed')), 3000).unref())]);
+    await cleanup();
+    cleanup = undefined;
+    assert.ok(requests.length > 0);
+    for (const req of requests) {
+      assert.equal(req.path, '/api/users/current/heartbeats.bulk');
+      assert.equal(req.auth, `Basic ${Buffer.from('mock-key').toString('base64')}`);
+      assert.ok(req.body.length <= 25);
+    }
+    const usage = requests.flatMap(r => r.body).filter(h => h.ai_input_tokens);
+    assert.equal(usage.length, 1);
+    assert.equal(usage[0]?.ai_input_tokens, 27);
+    assert.equal(usage[0]?.ai_cached_input_tokens, 8);
+    assert.equal(usage[0]?.ai_output_tokens, 10);
+    assert.equal(usage[0]?.project, 'example');
+    assert.match(usage[0]?.ai_model ?? '', /gpt-5/);
+  } finally {
+    await cleanup?.();
+    await new Promise<void>(resolve => api.close(() => resolve()));
+    if (original.home === undefined) delete process.env.WAKATIME_HOME; else process.env.WAKATIME_HOME = original.home;
+    if (original.key === undefined) delete process.env.WAKATIME_API_KEY; else process.env.WAKATIME_API_KEY = original.key;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
