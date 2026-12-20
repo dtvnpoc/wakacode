@@ -1,7 +1,7 @@
 import { Plugin } from '@opencode/plugin/tui';
 import { createSignal, Show } from 'solid-js';
 import { WakaCode } from './rpc.ts';
-import { parseStatus, title, today, lastSync, topModels, type DisplayStatus } from '../gui/status-view.ts';
+import { parseStatus, title, allTime, lastSync, topModels, type DisplayStatus } from '../gui/status-view.ts';
 
 export default Plugin.define({
   id: 'wakacode.tui',
@@ -39,8 +39,8 @@ export default Plugin.define({
           {s => <box flexDirection="column" gap={1}>
             <text fg={context.theme.text.muted}>{`Tracking: ${s().tracking} · Delivery: ${s().delivery}`}</text>
             <box flexDirection="column">
-              <text fg={context.theme.text.muted}>{s().project ? `${s().project!.slice(0,40)} · today` : 'Project code time today'}</text>
-              <text fg={context.theme.text.base}>{today(s())}</text>
+              <text fg={context.theme.text.muted}>{s().project ? `${s().project!.slice(0,40)} · all-time` : 'Project code time all-time'}</text>
+              <text fg={context.theme.text.base}>{allTime(s())}</text>
             </box>
             <box flexDirection="column">
               <text fg={context.theme.text.base}>Top models</text>
@@ -57,7 +57,11 @@ export default Plugin.define({
         </Show>
       </box>
     );
-    const slots = [context.ui.slot({ append: 'home.footer.status', render: () => <Indicator /> }), context.ui.slot({ append: 'prompt.footer.status', render: () => <Indicator /> })];
+    const slots = [
+      context.ui.slot({ append: 'home.footer.status', render: () => <Indicator /> }),
+      context.ui.slot({ append: 'prompt.footer.status', render: () => <Indicator /> }),
+      context.ui.slot({ append: 'sidebar.content', render: () => <Detail /> })
+    ];
     context.keymap.layer(() => ({ mode: 'global', commands: [{ id: 'wakacode.activity', title: 'WakaCode: Activity', group: 'WakaCode', palette: true, slash: { name: 'wakacode' }, run: () => { context.ui.dialog.show(() => <Detail />); context.ui.dialog.set({ size: 'medium' }); void refresh(); } }] }));
     void refresh();
     return () => { stopped = true; clearTimeout(timer); request?.abort(); for (const dispose of slots) dispose(); };

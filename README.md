@@ -28,9 +28,9 @@ OpenCode reloads watched configuration when it changes. Use `/reload` if needed.
 
 ## Tracking display
 
-Use **/wakacode** in the TUI or click **WakaCode** in the Desktop title bar. Both clients offer **WakaCode: Activity** in the command palette. Desktop asks for the server-rpc capability. The TUI also shows a compact indicator in the home and prompt footers.
+Use **/wakacode** in the TUI or click **WakaCode** in the Desktop title bar. Both clients offer **WakaCode: Activity** in the command palette. Desktop asks for the server-rpc capability. The TUI shows project activity in the session sidebar and a compact indicator in the home and prompt footers.
 
-- **Project time today** comes from the current workspace project's WakaTime/Wakapi summary, not an estimate of elapsed session time. The clients refresh every 15 seconds; the server caches totals for one minute. If the backend denies summary reads, tracking can still work and time shows as unavailable.
+- **All-time project coding time** includes the project's entire recorded history on your WakaTime/Wakapi account, including time logged by other editors under the same project name. It does not reset at midnight or when OpenCode reloads. If the backend cannot provide project totals, tracking can still work and the display marks the time unavailable or stale.
 - **Top models** ranks up to five models by recorded steps in this project since the tracker started. Nested subagents sync to their root session's project, retaining individual model and session identities. Privacy filters still apply. If ancestry cannot be resolved safely, that heartbeat is skipped.
 - **Tracking and delivery** show server-wide queue health and last successful sync. Token counts still sync to the backend but are not included in the display RPC or either interface.
 

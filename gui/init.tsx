@@ -1,5 +1,5 @@
 import plugin from '@opencode/plugin';
-import { parseStatus, title, today, lastSync, topModels, type DisplayStatus } from './status-view';
+import { parseStatus, title, allTime, lastSync, topModels, type DisplayStatus } from './status-view';
 
 export default plugin.defineWindow(ctx => {
   const Server = ctx.GetService('Server');
@@ -61,9 +61,9 @@ export default plugin.defineWindow(ctx => {
         {!s ? <text color="text-weak">{unavailable ? 'Tracking unavailable on this server.' : 'Loading tracking status…'}</text> : <col gap={12}>
           <text color="text-weak">{`Tracking: ${s.tracking} · Delivery: ${s.delivery}`}</text>
           <frame direction="col" pad={12} gap={5} fill="surface-1" border="border-weak" borderWidth={1}>
-            <text color="text-weak" size={12}>{s.project ? `${s.project.slice(0,48)} · today` : 'Project code time today'}</text>
-            <text size={24} weight="semibold">{today(s)}</text>
-            <text color="text-weak" size={12}>{s.todayUpdatedAt === null ? 'WakaTime / Wakapi' : `Updated ${new Date(s.todayUpdatedAt).toLocaleTimeString()}`}</text>
+            <text color="text-weak" size={12}>{s.project ? `${s.project.slice(0,48)} · all-time` : 'Project code time all-time'}</text>
+            <text size={24} weight="semibold">{allTime(s)}</text>
+            <text color="text-weak" size={12}>{s.allTimeUpdatedAt === null ? 'WakaTime / Wakapi' : `Updated ${new Date(s.allTimeUpdatedAt).toLocaleTimeString()}`}</text>
           </frame>
           <col gap={5}>
             <text weight="semibold">Top models</text>

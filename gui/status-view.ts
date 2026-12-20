@@ -4,9 +4,9 @@ export interface DisplayStatus {
   pending: number;
   lastSync: number | null;
   project: string | null;
-  todaySeconds: number | null;
-  todayState: 'loading' | 'ready' | 'unavailable' | 'stale';
-  todayUpdatedAt: number | null;
+  allTimeSeconds: number | null;
+  allTimeState: 'loading' | 'ready' | 'unavailable' | 'stale';
+  allTimeUpdatedAt: number | null;
   models: { name: string; steps: number }[];
 }
 
@@ -17,9 +17,9 @@ export function parseStatus(value: unknown): DisplayStatus | undefined {
   const label = (s: unknown) => typeof s === 'string' && s.length <= 256 && !/[\x00-\x1f\x7f]/.test(s);
   if (!['starting', 'disabled', 'ready', 'error'].includes(String(v.tracking)) ||
       !['idle', 'syncing', 'synced', 'retrying'].includes(String(v.delivery)) ||
-      !['loading', 'ready', 'unavailable', 'stale'].includes(String(v.todayState))) return;
+      !['loading', 'ready', 'unavailable', 'stale'].includes(String(v.allTimeState))) return;
   if (!number(v.pending) || !Number.isSafeInteger(v.pending) || (v.project !== null && !label(v.project))) return;
-  for (const key of ['lastSync', 'todaySeconds', 'todayUpdatedAt']) if (v[key] !== null && !number(v[key])) return;
+  for (const key of ['lastSync', 'allTimeSeconds', 'allTimeUpdatedAt']) if (v[key] !== null && !number(v[key])) return;
   if (!Array.isArray(v.models) || v.models.length > 50 || !v.models.every(m => m && typeof m === 'object' && label(m.name) && number(m.steps) && Number.isSafeInteger(m.steps))) return;
   return v as unknown as DisplayStatus;
 }
@@ -34,13 +34,13 @@ export function title(s: DisplayStatus | undefined, unavailable: boolean): strin
   if (s.tracking === 'error') return 'WakaCode: error';
   if (s.delivery === 'retrying') return 'WakaCode: retrying';
   if (s.delivery === 'syncing') return 'WakaCode: syncing';
-  if (s.todaySeconds !== null && (s.todayState === 'ready' || s.todayState === 'stale')) return `WakaCode: ${duration(s.todaySeconds)}${s.todayState === 'stale' ? ' (stale)' : ' today'}`;
+  if (s.allTimeSeconds !== null && (s.allTimeState === 'ready' || s.allTimeState === 'stale')) return `WakaCode: ${duration(s.allTimeSeconds)}${s.allTimeState === 'stale' ? ' (stale)' : ' total'}`;
   return s.pending ? `WakaCode: ${s.pending} queued` : 'WakaCode: ready';
 }
-export function today(s: DisplayStatus): string {
-  if (s.todayState === 'loading') return 'Loading…';
-  if (s.todaySeconds === null || s.todayState === 'unavailable') return 'Unavailable';
-  return `${duration(s.todaySeconds)}${s.todayState === 'stale' ? ' (stale)' : ''}`;
+export function allTime(s: DisplayStatus): string {
+  if (s.allTimeState === 'loading') return 'Loading…';
+  if (s.allTimeSeconds === null || s.allTimeState === 'unavailable') return 'Unavailable';
+  return `${duration(s.allTimeSeconds)}${s.allTimeState === 'stale' ? ' (stale)' : ''}`;
 }
 export function lastSync(s: DisplayStatus): string {
   return s.lastSync === null ? 'Not yet' : new Date(s.lastSync).toLocaleString();

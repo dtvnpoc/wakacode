@@ -1,27 +1,20 @@
 export function createStatus(fetcher = fetch) {
     const state = { tracking: 'starting', delivery: 'idle', pending: 0, lastSync: null };
     let config;
-    let attempted = 0;
-    let active;
     let generation = 0;
-    let controller;
-    let totals;
-    let updatedAt = null;
-    let todayState = 'loading';
+    const cache = new Map();
+    const controllers = new Set();
     const models = new Map();
     function safeName(value) {
         return typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\\/\x00-\x1f]/.test(value) && (!config?.apiKey || !value.includes(config.apiKey));
     }
     function configure(value) {
-        controller?.abort();
-        controller = undefined;
+        for (const controller of controllers)
+            controller.abort();
+        controllers.clear();
         config = value;
         generation++;
-        attempted = 0;
-        active = undefined;
-        totals = undefined;
-        updatedAt = null;
-        todayState = value ? 'loading' : 'unavailable';
+        cache.clear();
         models.clear();
     }
     function record(h) {
@@ -38,31 +31,53 @@ export function createStatus(fetcher = fetch) {
             return;
         project.set(model, (project.get(model) ?? 0) + 1);
     }
-    async function refresh() {
-        if (!config || active || (attempted && Date.now() - attempted < 60000))
-            return active;
+    function isWakaTime(value) {
+        try {
+            return !!value && new URL(value.apiUrl).hostname.toLowerCase() === 'api.wakatime.com';
+        }
+        catch {
+            return false;
+        }
+    }
+    async function refresh(project) {
+        if (!config)
+            return;
+        const waka = isWakaTime(config);
+        const key = waka ? project : '';
+        let entry = cache.get(key);
+        if (!entry) {
+            if (cache.size >= 100)
+                return;
+            cache.set(key, entry = { attempted: 0, updatedAt: null, state: 'loading' });
+        }
+        if (entry.active || (entry.attempted && Date.now() - entry.attempted < 60000))
+            return entry.active;
         const current = config;
         const version = generation;
-        attempted = Date.now();
-        const abort = controller = new AbortController();
-        active = (async () => {
+        entry.attempted = Date.now();
+        const abort = new AbortController();
+        controllers.add(abort);
+        const target = entry;
+        target.active = (async () => {
             try {
                 const base = new URL(current.apiUrl);
                 if (base.username || base.password || base.search || base.hash || (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname))))
                     throw new Error();
                 const root = base.pathname.replace(/\/+$/, '');
-                const paths = base.hostname.toLowerCase() === 'api.wakatime.com' ? [`${root}/users/current/status_bar/today`, `${root}/users/current/stats/today`] : [`${root}/users/current/statusbar/today`, `${root}/users/current/status_bar/today`, `${/\/api$/i.test(root) ? root + '/v1' : root}/users/current/stats/today`];
+                const paths = [waka ? `${root}/users/current/all_time_since_today` : `${/\/api$/i.test(root) ? root + '/v1' : root}/users/current/stats/all_time`];
                 for (const path of paths) {
                     if (abort.signal.aborted)
                         throw new Error();
                     const url = new URL(base);
                     url.pathname = path;
+                    if (waka)
+                        url.searchParams.set('project', project);
                     const response = await fetcher(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10000)]), headers: { Authorization: `Basic ${Buffer.from(current.apiKey).toString('base64')}` } });
                     if (abort.signal.aborted) {
                         await response.body?.cancel().catch(() => { });
                         throw new Error();
                     }
-                    if (!response.ok) {
+                    if (!response.ok || response.status !== 200) {
                         await response.body?.cancel().catch(() => { });
                         if (response.status === 401 || response.status === 403 || (response.status >= 300 && response.status < 400))
                             throw new Error();
@@ -108,24 +123,34 @@ export function createStatus(fetcher = fetch) {
                     catch {
                         continue;
                     }
-                    const projects = body?.data?.projects;
-                    if (!Array.isArray(projects) || projects.length > 1000)
+                    if (body?.data?.is_up_to_date === false)
                         continue;
                     const parsed = new Map();
                     let valid = true;
-                    for (const item of projects) {
-                        if (!item || typeof item.name !== 'string' || typeof item.total_seconds !== 'number' || !Number.isFinite(item.total_seconds) || item.total_seconds < 0 || parsed.has(item.name)) {
-                            valid = false;
-                            break;
+                    if (waka) {
+                        const value = body?.data?.total_seconds;
+                        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
+                            continue;
+                        parsed.set(project, value);
+                    }
+                    else {
+                        const projects = body?.data?.projects;
+                        if (!Array.isArray(projects) || projects.length > 1000)
+                            continue;
+                        for (const item of projects) {
+                            if (!item || typeof item.name !== 'string' || typeof item.total_seconds !== 'number' || !Number.isFinite(item.total_seconds) || item.total_seconds < 0 || parsed.has(item.name)) {
+                                valid = false;
+                                break;
+                            }
+                            parsed.set(item.name, item.total_seconds);
                         }
-                        parsed.set(item.name, item.total_seconds);
                     }
                     if (!valid)
                         continue;
                     if (generation === version) {
-                        totals = parsed;
-                        updatedAt = Date.now();
-                        todayState = 'ready';
+                        target.totals = parsed;
+                        target.updatedAt = Date.now();
+                        target.state = 'ready';
                     }
                     return;
                 }
@@ -133,20 +158,20 @@ export function createStatus(fetcher = fetch) {
             }
             catch {
                 if (generation === version)
-                    todayState = totals ? 'stale' : 'unavailable';
+                    target.state = target.totals ? 'stale' : 'unavailable';
             }
-        })().finally(() => { if (generation === version) {
-            active = undefined;
-            controller = undefined;
-        } });
-        return active;
+        })().finally(() => { controllers.delete(abort); if (generation === version)
+            target.active = undefined; });
+        return target.active;
     }
     function snapshot(project) {
         const name = safeName(project) ? project : null;
         if (name)
-            void refresh();
-        return { ...state, project: name, todaySeconds: name && totals ? totals.get(name) ?? 0 : null,
-            todayState: name ? todayState : 'unavailable', todayUpdatedAt: name ? updatedAt : null,
+            void refresh(name);
+        const waka = isWakaTime(config);
+        const entry = name ? cache.get(waka ? name : '') : undefined;
+        return { ...state, project: name, allTimeSeconds: name && entry?.totals ? entry.totals.get(name) ?? 0 : null,
+            allTimeState: entry?.state ?? 'unavailable', allTimeUpdatedAt: entry?.updatedAt ?? null,
             models: name ? [...(models.get(name) ?? new Map())].map(([name, steps]) => ({ name, steps })).sort((a, b) => b.steps - a.steps || a.name.localeCompare(b.name)) : [] };
     }
     return { state, configure, record, snapshot };
