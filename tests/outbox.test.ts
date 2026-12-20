@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readdir, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openOutbox } from '../src/outbox.js';
@@ -36,13 +37,68 @@ test('401 retains pending records for recovery after restart; stale temp removed
     await reopened.close(); assert.equal(sends, 2);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
-test('stale locks fail closed pending manual recovery', async () => {
+const ok: typeof fetch = async () => new Response(JSON.stringify({ responses: [[{}, 201]] }));
+/** A PID that definitely belonged to a process that has already exited. */
+const deadPid = () => {
+  const child = spawnSync(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+  assert.equal(child.status, 0);
+  assert.ok(child.pid && child.pid > 0);
+  return child.pid;
+};
+test('dead-PID owner lock is recovered automatically; pending items and receipts survive', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wakacode-test-'));
+  let sends = 0;
+  const counting: typeof fetch = async (...args) => { sends++; return ok(...args); };
+  try {
+    // Leave a pending item behind (401 keeps it), then simulate a crashed owner.
+    const first = await openOutbox(config, () => {}, { directory, fetch: async () => new Response('', { status: 401 }) });
+    await first.enqueue(entry); await first.close();
+    const namespace = (await readdir(directory))[0]!;
+    const lock = join(directory, namespace, 'owner.lock');
+    await writeFile(lock, String(deadPid()));
+    const second = await openOutbox(config, () => {}, { directory, fetch: counting });
+    await second.flush(); await second.close();
+    assert.equal(sends, 1);
+    // Crash again after the receipt was written: the item must not be resent.
+    await writeFile(lock, String(deadPid()));
+    const third = await openOutbox(config, () => {}, { directory, fetch: counting });
+    assert.equal(await third.enqueue(entry), false);
+    await third.flush(); await third.close();
+    assert.equal(sends, 1);
+    assert.ok(!(await readdir(join(directory, namespace))).includes('owner.lock'));
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+test('concurrent recovery contenders: exactly one wins, the others fail closed', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'wakacode-test-'));
   try {
     const box = await openOutbox(config, () => {}, { directory }); await box.close();
     const namespace = (await readdir(directory))[0]!;
-    await writeFile(join(directory, namespace, 'owner.lock'), '999999999');
-    await assert.rejects(openOutbox(config, () => {}, { directory }), /manually removing/);
+    await writeFile(join(directory, namespace, 'owner.lock'), String(deadPid()));
+    const results = await Promise.allSettled(Array.from({ length: 4 }, () => openOutbox(config, () => {}, { directory, fetch: ok })));
+    const winners = results.filter(result => result.status === 'fulfilled');
+    assert.equal(winners.length, 1);
+    for (const result of results) if (result.status === 'rejected') {
+      // Competitors may see the gate occupied, a disappearing stale marker,
+      // a winning publication, or an already-live owner.
+      assert.match(String(result.reason), /locked|EADDRINUSE|ENOENT|EEXIST/);
+    }
+    // The winner still holds the lock until it closes.
+    await assert.rejects(openOutbox(config, () => {}, { directory, fetch: ok }), /locked/);
+    await (winners[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof openOutbox>>>).value.close();
+    const reopened = await openOutbox(config, () => {}, { directory, fetch: ok }); await reopened.close();
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+test('malformed and live owner locks are left untouched and fail closed', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wakacode-test-'));
+  try {
+    const box = await openOutbox(config, () => {}, { directory }); await box.close();
+    const namespace = (await readdir(directory))[0]!;
+    const lock = join(directory, namespace, 'owner.lock');
+    for (const content of ['', 'abc', '-1', '0', '12 34', '1e3', String(process.pid), String(process.ppid)]) {
+      await writeFile(lock, content);
+      await assert.rejects(openOutbox(config, () => {}, { directory }), /locked/, `content ${JSON.stringify(content)}`);
+      assert.equal(await readFile(lock, 'utf8'), content);
+    }
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 test('timed-out close stops after the active batch and eventually releases ownership', async () => {

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { acquireOwner } from './ownership.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Log, RecordEntry } from './types.ts';
@@ -10,13 +11,12 @@ const MAX_ITEMS = 10000;
 const MAX_BYTES = 64 * 1024;
 const MAX_RECEIPTS = 10000;
 
-/** A lock is deliberately never stolen: after a crash remove the lock manually after verifying the owner is dead. */
 export async function openOutbox(config: TransportConfig, log: Log, options: { directory?: string; fetch?: typeof fetch; closeTimeoutMs?: number } = {}): Promise<{ enqueue(entry: RecordEntry): Promise<boolean>; flush(): Promise<void>; close(): Promise<void>; status?(): { pending: number; delivery: 'idle' | 'syncing' | 'synced' | 'retrying'; lastSync: number | null } }> {
   if (config.offline && !config.privacyFingerprint) throw new Error('Durable outbox requires a privacy fingerprint');
   const root = join(options.directory ?? join(process.env.WAKATIME_HOME || join(homedir(), '.wakatime'), 'wakacode'), hash(JSON.stringify([config.apiUrl, config.apiKey, config.machine ?? '', config.privacyFingerprint ?? ''])));
   const pending = new Map<string, RecordEntry>();
   const receipts = new Set<string>();
-  let lock: Awaited<ReturnType<typeof open>> | undefined;
+  let release: (() => Promise<void>) | undefined;
   let closed = false;
   let active: Promise<void> | undefined;
   let nextAttempt = 0;
@@ -27,10 +27,8 @@ export async function openOutbox(config: TransportConfig, log: Log, options: { d
   const safeLog = (message: string) => { try { log(message); } catch { /* logging must not affect delivery */ } };
   if (config.offline) {
     await mkdir(root, { recursive: true, mode: 0o700 });
-    try { lock = await open(join(root, 'owner.lock'), 'wx', 0o600); }
-    catch { throw new Error('Outbox is locked; verify its owner is dead before manually removing owner.lock'); }
+    release = await acquireOwner(root);
     try {
-      await lock.writeFile(String(process.pid));
       const names = await readdir(root);
       // Only files bearing our random temporary-file format can be removed.
       // The exclusive owner lock ensures no other writer is using them.
@@ -58,7 +56,7 @@ export async function openOutbox(config: TransportConfig, log: Log, options: { d
       }
       // Directory ordering is not guaranteed: receipts may have appeared after payloads.
       for (const [id] of pending) if (receipts.has(hash(id))) { await unlink(join(root, `${hash(id)}.json`)); pending.delete(id); }
-    } catch (error) { await lock.close(); await unlink(join(root, 'owner.lock')).catch(() => {}); throw error; }
+    } catch (error) { await release().catch(() => {}); throw error; }
   }
   async function atomic(path: string, data: string) {
     const temp = join(root, `${randomUUID()}.tmp`);
@@ -149,7 +147,7 @@ export async function openOutbox(config: TransportConfig, log: Log, options: { d
           if (!config.offline && pending.size) safeLog('In-memory outbox closed with undelivered heartbeats.');
           // Keep ownership until all in-flight fetches and mutations settle, even
           // if the caller has already stopped waiting for close().
-          if (lock) { await lock.close(); await unlink(join(root, 'owner.lock')); lock = undefined; }
+          if (release) { await release(); release = undefined; }
         }
       };
       let timer: ReturnType<typeof setTimeout> | undefined;

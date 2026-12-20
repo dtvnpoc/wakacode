@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { acquireOwner } from "./ownership.js";
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { sendHeartbeats } from "./transport.js";
@@ -7,14 +8,13 @@ const hash = (value) => createHash('sha256').update(value).digest('hex');
 const MAX_ITEMS = 10000;
 const MAX_BYTES = 64 * 1024;
 const MAX_RECEIPTS = 10000;
-/** A lock is deliberately never stolen: after a crash remove the lock manually after verifying the owner is dead. */
 export async function openOutbox(config, log, options = {}) {
     if (config.offline && !config.privacyFingerprint)
         throw new Error('Durable outbox requires a privacy fingerprint');
     const root = join(options.directory ?? join(process.env.WAKATIME_HOME || join(homedir(), '.wakatime'), 'wakacode'), hash(JSON.stringify([config.apiUrl, config.apiKey, config.machine ?? '', config.privacyFingerprint ?? ''])));
     const pending = new Map();
     const receipts = new Set();
-    let lock;
+    let release;
     let closed = false;
     let active;
     let nextAttempt = 0;
@@ -28,14 +28,8 @@ export async function openOutbox(config, log, options = {}) {
     catch { /* logging must not affect delivery */ } };
     if (config.offline) {
         await mkdir(root, { recursive: true, mode: 0o700 });
+        release = await acquireOwner(root);
         try {
-            lock = await open(join(root, 'owner.lock'), 'wx', 0o600);
-        }
-        catch {
-            throw new Error('Outbox is locked; verify its owner is dead before manually removing owner.lock');
-        }
-        try {
-            await lock.writeFile(String(process.pid));
             const names = await readdir(root);
             // Only files bearing our random temporary-file format can be removed.
             // The exclusive owner lock ensures no other writer is using them.
@@ -83,8 +77,7 @@ export async function openOutbox(config, log, options = {}) {
                 }
         }
         catch (error) {
-            await lock.close();
-            await unlink(join(root, 'owner.lock')).catch(() => { });
+            await release().catch(() => { });
             throw error;
         }
     }
@@ -225,10 +218,9 @@ export async function openOutbox(config, log, options = {}) {
                         safeLog('In-memory outbox closed with undelivered heartbeats.');
                     // Keep ownership until all in-flight fetches and mutations settle, even
                     // if the caller has already stopped waiting for close().
-                    if (lock) {
-                        await lock.close();
-                        await unlink(join(root, 'owner.lock'));
-                        lock = undefined;
+                    if (release) {
+                        await release();
+                        release = undefined;
                     }
                 }
             };
