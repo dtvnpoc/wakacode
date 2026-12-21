@@ -9,7 +9,7 @@ Add to `~/.config/opencode/opencode.json` (keep your existing plugins):
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["github:thedtvn/wakacode#main"]
+  "plugins": ["github:dtvnpoc/wakacode#main"]
 }
 ```
 
