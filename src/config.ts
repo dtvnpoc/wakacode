@@ -56,11 +56,31 @@ async function parse(path: string, seen: Set<string>): Promise<Map<string, strin
   }
   return values;
 }
-export async function loadConfig(): Promise<Config | undefined> {
-  const home = process.env.WAKATIME_HOME || homedir();
+const optionKeys = new Set(['api_key', 'api_url', 'hostname', 'heartbeat_frequency', 'offline', 'debug', 'subscription_plan', 'include', 'exclude', 'hide_file_names', 'hide_project_names', 'hide_branch_names', 'exclude_unknown_project', 'project_from_git_remote', 'projectmap']);
+/** Plugin options use `.wakatime.cfg` setting names. Errors never include option values. */
+function fromOptions(options: Readonly<Record<string, unknown>>): Map<string, string> {
+  const values = new Map<string, string>();
+  for (const [key, value] of Object.entries(options)) {
+    if (!optionKeys.has(key)) throw new Error(`Unsupported WakaCode plugin option: ${/^[\w.-]{1,64}$/.test(key) ? key : '(invalid name)'}`);
+    if (value === undefined || value === null) continue;
+    if (key === 'projectmap') {
+      if (typeof value !== 'object' || Array.isArray(value) || Object.values(value).some(name => typeof name !== 'string')) throw new Error('Invalid WakaCode projectmap option');
+      values.set(key, Object.entries(value).map(([pattern, name]) => `${pattern}=${name}`).join('\n'));
+    } else if (Array.isArray(value) && ['include', 'exclude', 'hide_file_names', 'hide_project_names', 'hide_branch_names'].includes(key) && value.every(item => typeof item === 'string')) {
+      values.set(key, value.join('\n'));
+    } else if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+      values.set(key, String(value));
+    } else throw new Error(`Invalid WakaCode plugin option: ${key}`);
+  }
+  if (!values.get('api_key')?.trim()) throw new Error('WakaCode plugin options require api_key');
+  return values;
+}
+/** Non-empty plugin options replace `.wakatime.cfg` and `WAKATIME_API_KEY` entirely. */
+export async function loadConfig(options: Readonly<Record<string, unknown>> = {}): Promise<Config | undefined> {
+  const configured = Object.keys(options).length > 0;
   const seenPaths = new Set<string>();
-  const values = await parse(join(home, '.wakatime.cfg'), seenPaths);
-  const apiKey = (process.env.WAKATIME_API_KEY || values.get('api_key') || '').trim();
+  const values = configured ? fromOptions(options) : await parse(join(process.env.WAKATIME_HOME || homedir(), '.wakatime.cfg'), seenPaths);
+  const apiKey = ((configured ? undefined : process.env.WAKATIME_API_KEY) || values.get('api_key') || '').trim();
   if (!apiKey) return undefined;
   for (const key of ['include_only_with_project_file', 'exclude_git_submodules', 'hide_dependencies', 'hide_project_folder', 'entity_obfuscation']) {
     if (values.has(key) && !/^(false|no|0|off|)$/i.test(values.get(key)!)) throw new Error('Unsupported privacy setting in WakaTime configuration');

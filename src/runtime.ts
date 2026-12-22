@@ -8,7 +8,7 @@ import { createStatus } from "./status.ts";
 import { WakaCode } from "./rpc.ts";
 
 type Context = Plugin.Context;
-type Host = Pick<Context, "app" | "event" | "session">;
+type Host = Pick<Context, "app" | "event" | "session" | "options">;
 const report: Log = (message) => console.warn(`[wakacode] ${message}`);
 const types = [
   "session.execution.started", "session.execution.succeeded", "session.execution.failed",
@@ -51,7 +51,7 @@ export function createCoordinator(log: Log = report, dependencies = { loadConfig
   }
   const serial = (fn: () => Promise<void>) => {
     const run = lifecycle.then(fn);
-    lifecycle = run.catch(() => { status.state.tracking = 'error'; log("Plugin lifecycle failed; check ~/.wakatime.cfg and the wakacode queue ownership lock. Tracking may be unavailable."); });
+    lifecycle = run.catch(() => { status.state.tracking = 'error'; log("Plugin lifecycle failed; check WakaCode plugin options or ~/.wakatime.cfg and the wakacode queue ownership lock. Tracking may be unavailable."); });
     return lifecycle;
   };
   const work = (rt: Runtime, fn: () => Promise<void>) => {
@@ -84,7 +84,7 @@ export function createCoordinator(log: Log = report, dependencies = { loadConfig
     rt.stopStream = async () => { controller.abort(); wake?.(); await task; };
   }
   async function start(host: Host) {
-    const config = await dependencies.loadConfig();
+    const config = await dependencies.loadConfig(host.options ?? {});
     if (!config) { status.state.tracking = 'disabled'; status.configure(); log("No API key configured; tracking disabled."); return; }
     let box: Awaited<ReturnType<typeof openOutbox>>;
     try { box = await dependencies.openOutbox(config, log); }
@@ -126,7 +126,7 @@ export function createCoordinator(log: Log = report, dependencies = { loadConfig
         return status.snapshot(runtime === rt ? project : null);
       } });
       // Keep a distinct token even if the host reuses a context for a reload.
-      const instance = { app: host.app, event: host.event, session: host.session };
+      const instance = { app: host.app, event: host.event, session: host.session, options: host.options ?? {} };
       await serial(async () => {
         hosts.add(instance);
         if (!runtime) await start(instance);

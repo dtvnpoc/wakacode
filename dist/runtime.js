@@ -37,7 +37,7 @@ export function createCoordinator(log = report, dependencies = { loadConfig, ope
     }
     const serial = (fn) => {
         const run = lifecycle.then(fn);
-        lifecycle = run.catch(() => { status.state.tracking = 'error'; log("Plugin lifecycle failed; check ~/.wakatime.cfg and the wakacode queue ownership lock. Tracking may be unavailable."); });
+        lifecycle = run.catch(() => { status.state.tracking = 'error'; log("Plugin lifecycle failed; check WakaCode plugin options or ~/.wakatime.cfg and the wakacode queue ownership lock. Tracking may be unavailable."); });
         return lifecycle;
     };
     const work = (rt, fn) => {
@@ -74,7 +74,7 @@ export function createCoordinator(log = report, dependencies = { loadConfig, ope
         rt.stopStream = async () => { controller.abort(); wake?.(); await task; };
     }
     async function start(host) {
-        const config = await dependencies.loadConfig();
+        const config = await dependencies.loadConfig(host.options ?? {});
         if (!config) {
             status.state.tracking = 'disabled';
             status.configure();
@@ -135,7 +135,7 @@ export function createCoordinator(log = report, dependencies = { loadConfig, ope
                     return status.snapshot(runtime === rt ? project : null);
                 } });
             // Keep a distinct token even if the host reuses a context for a reload.
-            const instance = { app: host.app, event: host.event, session: host.session };
+            const instance = { app: host.app, event: host.event, session: host.session, options: host.options ?? {} };
             await serial(async () => {
                 hosts.add(instance);
                 if (!runtime)

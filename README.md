@@ -21,6 +21,24 @@ api_key = YOUR_API_KEY
 # api_url = https://wakapi.example.com/api
 ```
 
+Or set the key in the plugin entry instead:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:dtvnpoc/wakacode#main",
+      "options": {
+        "api_key": "YOUR_API_KEY",
+        "api_url": "https://wakapi.example.com/api" // optional
+      }
+    }
+  ]
+}
+```
+
+When `options` is set, WakaCode ignores `~/.wakatime.cfg` and `WAKATIME_API_KEY`. Options use the same names as the file's `[settings]` section. List settings such as `exclude` accept arrays, and `projectmap` accepts an object that maps patterns to project names. `import_cfg` isn't supported in options. Without `api_url`, WakaCode uses WakaTime.
+
 Remove any other WakaTime plugin to avoid duplicate tracking. Use `/reload` if needed. Desktop may ask you to approve the `server-rpc` capability.
 
 ## Features

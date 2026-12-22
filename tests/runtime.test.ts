@@ -21,7 +21,10 @@ test("one server subscription serves both client locations; owner handoff and la
     let opens = 0, closes = 0, streams = 0, stops = 0;
     const records: RecordEntry[] = [];
     const handlers: Array<() => Promise<any>> = [];
+    const options = { api_key: "plugin-option" };
+    const loaded: unknown[] = [];
     const host = () => ({
+      options,
       app: { version: "2.6.6", name: "opencode", channel: "stable" },
       location: { directory: home },
       session: {},
@@ -36,7 +39,7 @@ test("one server subscription serves both client locations; owner handoff and la
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () => new Response(JSON.stringify({ data: { projects: [] } }));
     const runtime = createCoordinator(message => messages.push(message), {
-      loadConfig: async () => config,
+      loadConfig: async (value?: Readonly<Record<string, unknown>>) => { loaded.push(value); return config; },
       openOutbox: async () => {
         opens++;
         return { enqueue: async record => { records.push(record); return true; }, flush: async () => {}, close: async () => { closes++; } };
@@ -49,6 +52,7 @@ test("one server subscription serves both client locations; owner handoff and la
     assert.ok(!('inputTokens' in snapshot));
     globalThis.fetch = originalFetch;
     assert.equal(opens, 1);
+    assert.deepEqual(loaded, [options]);
     assert.equal(streams, 1);
     await detachFirst();
     assert.equal(stops, 1);
