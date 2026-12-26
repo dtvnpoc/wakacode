@@ -111,13 +111,14 @@ export class Tracker {
       metadata.project = metadata.project === "HIDDEN" || rootMetadata.project === "HIDDEN" ? "HIDDEN" : rootMetadata.project;
       delete metadata.project_root_count;
     }
+    const model = (Object.hasOwn(extra, "ai_model") ? extra.ai_model : state.model)?.split("/").at(-1);
     const heartbeat: Heartbeat = {
       ...metadata, category: "ai coding", time: time / 1000,
-      ai_session: session, ...(state.model ? { ai_model: state.model } : {}),
+      ai_session: session,
       ...(this.options.subscriptionPlan ? { ai_subscription_plan: this.options.subscriptionPlan } : {}),
-      ...extra, user_agent: this.options.userAgent(this.options.hostVersion, Object.hasOwn(extra, "ai_model") ? extra.ai_model : state.model),
+      ...extra, ai_model: model, user_agent: this.options.userAgent(this.options.hostVersion, model || undefined),
     };
-    if (heartbeat.ai_model === undefined) delete heartbeat.ai_model;
+    if (!model) delete heartbeat.ai_model;
     await this.options.emit({ id, heartbeat, ...(modelProvider ? { modelProvider } : {}) });
     this.remember(this.emitted, id);
     return true;

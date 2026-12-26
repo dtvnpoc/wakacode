@@ -191,8 +191,12 @@ test("child file privacy is checked before applying root project", async () => {
   assert.equal(records[0]?.heartbeat.project, "root");
 });
 
-test("ordinary and unresolved models fall back to the selected provider ID", async () => {
+test("heartbeats use the final model ID segment and retain the provider separately", async () => {
   const { tracker, records } = setup();
-  await tracker.event(start()); await tracker.event(step("s1", "m1", "model-one", 2_000)); await tracker.event(endStep("e1", "m1", 3_000));
-  assert.equal(records.at(-1)?.heartbeat.ai_model, "model-one"); assert.equal(records.at(-1)?.modelProvider, "provider");
+  await tracker.event(start());
+  await tracker.event(step("s1", "m1", "omniroute/cc/claude-fable-5", 2_000));
+  await tracker.event(endStep("e1", "m1", 3_000));
+  assert.equal(records.at(-1)?.heartbeat.ai_model, "claude-fable-5");
+  assert.equal(records.at(-1)?.heartbeat.user_agent, "2.6.6:claude-fable-5");
+  assert.equal(records.at(-1)?.modelProvider, "provider");
 });
