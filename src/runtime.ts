@@ -17,7 +17,7 @@ const types = [
   "session.tool.failed", "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled",
   "session.compaction.started", "session.compaction.ended", "session.compaction.failed",
   "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled",
-  "session.status", "session.idle",
+  "session.status", "session.idle", "session.tool.progress", "experimental.job.updated",
 ] as const;
 
 /** The SDK stream is server-wide even when setup runs once per location. */

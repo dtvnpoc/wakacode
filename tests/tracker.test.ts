@@ -200,3 +200,51 @@ test("heartbeats use the final model ID segment and retain the provider separate
   assert.equal(records.at(-1)?.heartbeat.user_agent, "2.6.6:claude-fable-5");
   assert.equal(records.at(-1)?.modelProvider, "provider");
 });
+
+const job = (id: string, at: number, status: "running" | "completed", extra: Record<string, unknown> = {}): OpenCodeEvent => ({
+  id, created: at, type: "experimental.job.updated", location: { directory: root },
+  data: { info: { kind: "shell", id: "job1", sessionID: "s", status, time: { started: 1_000 }, shellID: "sh1", command: "npm test", ...extra } },
+} as OpenCodeEvent);
+
+test("background work keeps reporting after the turn ends, then stops when it finishes", async () => {
+  const { tracker, records } = setup();
+  await tracker.event(start());
+  await tracker.event(job("bg", 2_000, "running"));
+  const ended: SessionExecutionSucceeded = { ...base("end", 3_000), type: "session.execution.succeeded", data: { sessionID: "s" } };
+  await tracker.event(ended);
+  const before = records.length;
+  // Twenty minutes of a background shell with no events: still active (the old stale cut-off was 5 minutes).
+  for (let t = 63_000; t <= 1_203_000; t += 60_000) await tracker.tick(t);
+  assert.equal(records.length - before, 20, "one heartbeat per interval while the job runs");
+  await tracker.event(job("done", 1_230_000, "completed"));
+  const atEnd = records.length;
+  assert.equal(records.at(-1)?.id, "event:done:0", "the finish is marked");
+  await tracker.tick(1_400_000); await tracker.tick(1_500_000);
+  assert.equal(records.length, atEnd, "nothing after the job finished");
+});
+
+test("a background job started by an idle session reports on its own", async () => {
+  const { tracker, records } = setup();
+  await tracker.event(job("bg", 1_000, "running"));
+  await tracker.tick(61_000); await tracker.tick(121_000);
+  assert.equal(records.length, 2);
+  await tracker.event(job("done", 130_000, "completed"));
+  assert.equal(records.length, 3);
+});
+
+test("persistent processes and subagent jobs don't count as background work", async () => {
+  const { tracker, records } = setup();
+  await tracker.event(job("srv", 1_000, "running", { persistent: true }));
+  await tracker.event({ ...job("sub", 1_000, "running"), data: { info: { kind: "subagent", id: "j2", sessionID: "s", status: "running", time: { started: 1_000 }, childSessionID: "c", agent: "a", description: "d" } } } as OpenCodeEvent);
+  await tracker.tick(61_000); await tracker.tick(400_000);
+  assert.equal(records.length, 0);
+});
+
+test("a long-running tool call stays active past the stale limit", async () => {
+  const { tracker, records } = setup();
+  await tracker.event(start());
+  await tracker.event(declared("decl", "shell")); await tracker.event(called("call"));
+  const before = records.length;
+  for (let t = 64_000; t <= 904_000; t += 60_000) await tracker.tick(t);
+  assert.equal(records.length - before, 15, "a 15 minute build keeps the session active");
+});

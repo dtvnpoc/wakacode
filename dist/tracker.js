@@ -1,5 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { safeProvider, resolveModel } from "./model-route.js";
+/** Background or long-running work keeps a session active, but never longer than this without any event. */
+const BUSY_LIMIT_MS = 2 * 60 * 60_000;
 const key = (message, call) => JSON.stringify([message, call]);
 const count = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
@@ -28,7 +30,7 @@ export class Tracker {
     state(id) {
         let state = this.sessions.get(id);
         if (!state) {
-            state = { running: false, lastActivity: 0, anchor: "", steps: new Map(), tools: new Map(), waits: new Set(), prompts: new Map() };
+            state = { running: false, lastActivity: 0, anchor: "", steps: new Map(), tools: new Map(), waits: new Set(), prompts: new Map(), jobs: new Set() };
             if (this.sessions.size >= 2_000)
                 this.sessions.delete(this.sessions.keys().next().value);
             this.sessions.set(id, state);
@@ -126,9 +128,13 @@ export class Tracker {
         if (event.type.startsWith("rpc."))
             return;
         const e = event;
-        if (!("sessionID" in e.data) && e.type !== "form.created")
+        if (!("sessionID" in e.data) && e.type !== "form.created" && e.type !== "experimental.job.updated")
             return;
-        const session = e.type === "form.created" ? e.data.form.sessionID : e.data.sessionID;
+        const session = e.type === "form.created" ? e.data.form.sessionID
+            : e.type === "experimental.job.updated" ? e.data.info.sessionID
+                : e.data.sessionID;
+        if (typeof session !== "string" || !session)
+            return;
         const state = this.state(session);
         const now = e.created;
         await this.directory(session, state, e.type === "session.moved" ? e.data.location : e.location);
@@ -155,6 +161,35 @@ export class Tracker {
                 break;
             case "session.deleted":
                 this.sessions.delete(session);
+                break;
+            case "experimental.job.updated": {
+                const job = e.data.info;
+                // A subagent reports through its own session; a persistent process (dev server) is not agent work.
+                if (job.kind === "subagent" || (job.kind === "shell" && job.persistent))
+                    break;
+                if (job.status === "running") {
+                    if (!state.jobs.has(job.id)) {
+                        if (!state.running && !state.jobs.size) {
+                            state.anchor = e.id;
+                            state.lastHeartbeat = undefined;
+                        }
+                        state.jobs.add(job.id);
+                        if (state.jobs.size > 1_000)
+                            state.jobs.delete(state.jobs.values().next().value);
+                    }
+                    state.lastActivity = now;
+                }
+                else if (state.jobs.delete(job.id)) {
+                    // Mark the end of background-only work; a run that continues pulses on its own.
+                    if (!state.running && !state.jobs.size && state.lastHeartbeat !== undefined && now > state.lastHeartbeat)
+                        await this.pulse(e.id, session, state, now);
+                    state.lastActivity = now;
+                }
+                break;
+            }
+            case "session.tool.progress":
+                if (state.running)
+                    state.lastActivity = now;
                 break;
             case "session.moved":
                 state.file = undefined;
@@ -306,9 +341,13 @@ export class Tracker {
     }
     async tick(now = Date.now()) {
         for (const [session, state] of this.sessions) {
-            if (!state.running || state.waits.size || now < state.lastActivity)
+            const working = state.running && !state.waits.size;
+            if ((!working && !state.jobs.size) || now < state.lastActivity)
                 continue;
-            if (now - state.lastActivity > this.staleMs)
+            // A tool that is still executing (a long build or test run) or background work emits no
+            // events while it runs; it stays active up to BUSY_LIMIT_MS instead of going stale.
+            const busy = state.jobs.size > 0 || (working && [...state.tools.values()].some(tool => tool.called));
+            if (now - state.lastActivity > (busy ? BUSY_LIMIT_MS : this.staleMs))
                 continue;
             if (state.lastHeartbeat !== undefined && now - state.lastHeartbeat < this.options.intervalMs)
                 continue;
