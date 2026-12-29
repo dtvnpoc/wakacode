@@ -117,3 +117,74 @@ test('server plugin delivers a completed model step to a loopback Wakapi endpoin
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('background coding time syncs on the first timer tick after listener handoff without a UI', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const dir = await mkdtemp(join(tmpdir(), 'wakacode-job-'));
+  const location = { directory: dir };
+  const sessionID = 'ses_background';
+  const started = Date.now() - 65_000;
+  const sent: Heartbeat[] = [];
+  const api = createServer(async (req, res) => {
+    if (req.method === 'GET') return res.end(JSON.stringify({ data: { projects: [] } }));
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    const batch = JSON.parse(text) as Heartbeat[];
+    sent.push(...batch);
+    res.writeHead(201, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ responses: batch.map(() => [{}, 201]) }));
+  });
+  await new Promise<void>(resolve => api.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise<void>(resolve => api.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  });
+  const address = api.address();
+  assert.ok(address && typeof address !== 'string');
+  let status!: () => Promise<import('../src/status.js').Status>;
+  let consumed!: () => void;
+  const ready = new Promise<void>(resolve => { consumed = resolve; });
+  const host = (first: boolean) => ({
+    app: { version: '2.6.6' }, location,
+    options: { api_key: 'mock', api_url: `http://127.0.0.1:${address.port}/api`, offline: false, heartbeat_frequency: 1 },
+    session: { get: async () => ({ id: sessionID, location }) },
+    rpc: { register: async (_: unknown, handlers: { status: typeof status }) => {
+      status = handlers.status;
+      return { dispose: async () => {} };
+    } },
+    event: { async *subscribe({ signal, types }: { signal: AbortSignal; types: string[] }) {
+      if (first && types.includes('experimental.job.updated')) {
+        yield { id: 'job-start', created: started, location, type: 'experimental.job.updated', data: {
+          info: { kind: 'shell', id: 'job', shellID: 'shell', sessionID, status: 'running', time: { started }, command: 'private' },
+        } };
+        consumed();
+      }
+      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    } },
+  }) as unknown as Plugin.Context;
+  const first = await plugin.setup(host(true));
+  assert.ok(first);
+  const second = await plugin.setup(host(false));
+  assert.ok(second);
+  try {
+    await Promise.race([ready, new Promise((_, reject) => setTimeout(() => reject(new Error('No job consumed')), 3000).unref())]);
+    await first();
+    t.mock.timers.tick(5000);
+    const deadline = Date.now() + 3000;
+    while (sent.length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(sent.map(h => [h.ai_session, h.category]), [[sessionID, 'ai coding'], [sessionID, 'ai coding']]);
+    assert.ok(sent[1]!.time - sent[0]!.time >= 60);
+    assert.doesNotMatch(JSON.stringify(sent), /private/);
+    let snapshot = await status();
+    while (snapshot.pending && Date.now() < deadline) {
+      await new Promise(resolve => setImmediate(resolve));
+      snapshot = await status();
+    }
+    assert.equal(snapshot.delivery, 'synced');
+    assert.equal(snapshot.pending, 0);
+    assert.ok(snapshot.lastSync);
+  } finally {
+    await first();
+    await second();
+  }
+});

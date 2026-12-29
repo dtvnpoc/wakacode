@@ -227,9 +227,9 @@ test("a background job started by an idle session reports on its own", async () 
   const { tracker, records } = setup();
   await tracker.event(job("bg", 1_000, "running"));
   await tracker.tick(61_000); await tracker.tick(121_000);
-  assert.equal(records.length, 2);
+  assert.deepEqual(records.map(r => r.heartbeat.time), [1, 61, 121]);
   await tracker.event(job("done", 130_000, "completed"));
-  assert.equal(records.length, 3);
+  assert.equal(records.length, 4);
 });
 
 test("persistent processes and subagent jobs don't count as background work", async () => {
@@ -247,4 +247,39 @@ test("a long-running tool call stays active past the stale limit", async () => {
   const before = records.length;
   for (let t = 64_000; t <= 904_000; t += 60_000) await tracker.tick(t);
   assert.equal(records.length - before, 15, "a 15 minute build keeps the session active");
+});
+
+test("short overlapping jobs report their boundaries even between timer ticks", async () => {
+  const { tracker, records } = setup();
+  await tracker.event(job("bg", 1_000, "running"));
+  await tracker.event(job("again", 1_100, "running"));
+  await tracker.event(job("second", 1_200, "running", { id: "job2", shellID: "sh2" }));
+  await tracker.event(job("done", 2_000, "completed"));
+  await tracker.event(job("failed", 3_000, "completed", { id: "job2", shellID: "sh2", status: "error" }));
+  await tracker.tick(61_000);
+  assert.deepEqual(records.map(r => r.heartbeat.time), [1, 3]);
+  assert.doesNotMatch(JSON.stringify(records), /npm test/);
+});
+
+test("session shells keep reporting without a job event and stop on exit", async () => {
+  const { tracker, records } = setup();
+  const shell = { id: "sh1", command: "private", cwd: root, shell: "sh", file: "private", metadata: {}, time: { started: 1_000 } };
+  await tracker.event({ ...base("shell", 1_000), type: "session.shell.started", data: { sessionID: "s", shell: { ...shell, status: "running" } } });
+  await tracker.event({ ...base("idle", 1_100), type: "session.idle", data: { sessionID: "s" } });
+  await tracker.tick(361_000);
+  await tracker.event({ ...base("exit", 362_000), type: "session.shell.ended", data: { sessionID: "s", shell: { ...shell, status: "exited" }, output: { output: "private", size: 7, truncated: false, cursor: 7 } } });
+  await tracker.tick(500_000);
+  assert.deepEqual(records.map(r => r.heartbeat.time), [1, 361, 362]);
+  assert.doesNotMatch(JSON.stringify(records), /private/);
+});
+
+test("standalone context compaction records activity without a model turn", async () => {
+  const { tracker, records } = setup();
+  const data = { sessionID: "s", reason: "manual" } as const;
+  await tracker.event({ ...base("compact", 1_000), type: "session.compaction.started", data });
+  await tracker.tick(61_000);
+  await tracker.event({ ...base("compacted", 70_000), type: "session.compaction.ended", data: { ...data, text: "private summary" } });
+  await tracker.tick(140_000);
+  assert.deepEqual(records.map(r => r.heartbeat.time), [1, 61, 70]);
+  assert.doesNotMatch(JSON.stringify(records), /private summary/);
 });

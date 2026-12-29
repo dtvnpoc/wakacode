@@ -51,6 +51,10 @@ Remove any other WakaTime plugin to avoid duplicate tracking. Use `/reload` if n
 
 One server tracks both clients. For remote servers, install WakaCode and configure the key on the server; install it locally for Desktop display. No prompt text or source code is uploaded, and token counts stay hidden from the UI. Project totals require read access to the backend.
 
+## Service-only tracking
+
+No CLI or GUI needs to stay open. Install the plugin and configure credentials under the account running the OpenCode service. A session started through the API generates heartbeats while it works; an idle service does not generate coding time. Check `opencode service status` and the server log for `[wakacode]` warnings if no activity arrives. A service may not inherit `WAKATIME_API_KEY` from an interactive shell.
+
 ## Develop
 
 ```sh

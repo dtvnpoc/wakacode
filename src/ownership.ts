@@ -14,18 +14,29 @@ async function checkDead(path: string, remove: boolean) {
     const text = await file.readFile('utf8');
     const pid = Number(text);
     if (!/^[1-9][0-9]*$/.test(text) || pid > 0x7fffffff) throw locked();
+    let exited = false;
     try { process.kill(pid, 0); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw locked();
-      if (remove) {
-        // A legacy owner could have released the path and exited during our probe.
-        const current = await lstat(path, { bigint: true });
-        if (!current.isFile() || current.dev !== pinned.dev || current.ino !== pinned.ino) throw locked();
-        await unlink(path);
-      }
-      return;
+      exited = true;
     }
-    throw locked();
+    if (!exited) {
+      // A restarted Linux service can get the same PID (especially in a
+      // container). A PID-only lock whose inode was last changed well before
+      // this process started cannot have been published by this process.
+      // Don't use file timestamps to take a lock from any other live PID.
+      const start = performance.timeOrigin;
+      const marginMs = 5_000;
+      if (process.platform !== 'linux' || pid !== process.pid || !Number.isFinite(start)
+        || Math.abs(Date.now() - (start + performance.now())) >= marginMs
+        || pinned.ctimeMs <= 0n || Number(pinned.ctimeMs) >= start - marginMs) throw locked();
+    }
+    if (remove) {
+      // A legacy owner could have released the path and exited during our probe.
+      const current = await lstat(path, { bigint: true });
+      if (!current.isFile() || current.dev !== pinned.dev || current.ino !== pinned.ino || current.ctimeNs !== pinned.ctimeNs) throw locked();
+      await unlink(path);
+    }
   } finally { await file.close(); }
 }
 

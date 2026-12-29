@@ -6,8 +6,8 @@ const key = (message, call) => JSON.stringify([message, call]);
 const count = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 /** Projects V2 events without retaining prompt, diff, tool input, or output text.
- * App-only AI heartbeats are valid WakaTime records, but Wakapi excludes app
- * entities from duration totals; file activity is used only when actually known.
+ * Use app heartbeats unless a real file is known; duration support for app
+ * entities depends on the backend version.
  */
 export class Tracker {
     sessions = new Map();
@@ -118,6 +118,26 @@ export class Tracker {
         if (await this.record(`event:${eventID}:0`, session, state, time))
             state.lastHeartbeat = time;
     }
+    async background(eventID, session, state, now, id, running) {
+        const foreground = state.running && !state.waits.size;
+        if (running) {
+            const starting = !foreground && !state.jobs.size;
+            state.jobs.add(id);
+            if (state.jobs.size > 1_000)
+                state.jobs.delete(state.jobs.values().next().value);
+            state.lastActivity = now;
+            if (starting) {
+                state.anchor = eventID;
+                state.lastHeartbeat = undefined;
+                await this.pulse(eventID, session, state, now);
+            }
+        }
+        else if (state.jobs.delete(id)) {
+            state.lastActivity = now;
+            if (!foreground && !state.jobs.size && state.lastHeartbeat !== undefined && now > state.lastHeartbeat)
+                await this.pulse(eventID, session, state, now);
+        }
+    }
     async event(event) {
         if (event.type === "server.connected")
             return;
@@ -162,29 +182,27 @@ export class Tracker {
             case "session.deleted":
                 this.sessions.delete(session);
                 break;
+            case "session.compaction.started":
+            case "session.compaction.ended":
+            case "session.compaction.failed":
+                // Manual compaction can run without an execution. Automatic compaction
+                // belongs to its turn and must not keep an interrupted turn alive.
+                if (e.data.reason === "manual")
+                    await this.background(e.id, session, state, now, "compaction", e.type === "session.compaction.started");
+                else if (state.running)
+                    state.lastActivity = now;
+                break;
+            case "session.shell.started":
+            case "session.shell.ended":
+                await this.background(e.id, session, state, now, `shell:${e.data.shell.id}`, e.type === "session.shell.started");
+                break;
             case "experimental.job.updated": {
                 const job = e.data.info;
-                // A subagent reports through its own session; a persistent process (dev server) is not agent work.
+                // Session shell and job notifications can describe the same process.
                 if (job.kind === "subagent" || (job.kind === "shell" && job.persistent))
                     break;
-                if (job.status === "running") {
-                    if (!state.jobs.has(job.id)) {
-                        if (!state.running && !state.jobs.size) {
-                            state.anchor = e.id;
-                            state.lastHeartbeat = undefined;
-                        }
-                        state.jobs.add(job.id);
-                        if (state.jobs.size > 1_000)
-                            state.jobs.delete(state.jobs.values().next().value);
-                    }
-                    state.lastActivity = now;
-                }
-                else if (state.jobs.delete(job.id)) {
-                    // Mark the end of background-only work; a run that continues pulses on its own.
-                    if (!state.running && !state.jobs.size && state.lastHeartbeat !== undefined && now > state.lastHeartbeat)
-                        await this.pulse(e.id, session, state, now);
-                    state.lastActivity = now;
-                }
+                const id = job.kind === "shell" ? `shell:${job.shellID}` : `job:${job.id}`;
+                await this.background(e.id, session, state, now, id, job.status === "running");
                 break;
             }
             case "session.tool.progress":

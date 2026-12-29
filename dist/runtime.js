@@ -12,6 +12,7 @@ const types = [
     "session.tool.failed", "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled",
     "session.compaction.started", "session.compaction.ended", "session.compaction.failed",
     "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled",
+    "session.shell.started", "session.shell.ended",
     "session.status", "session.idle", "session.tool.progress", "experimental.job.updated",
 ];
 /** The SDK stream is server-wide even when setup runs once per location. */
@@ -66,6 +67,10 @@ export function createCoordinator(log = report, dependencies = { loadConfig, ope
                     if (!controller.signal.aborted)
                         log("Event stream disconnected; retrying.");
                 }
+                // A deliberate owner handoff keeps the same server-wide tracker. Only
+                // reset on a disconnect where terminal events could have been lost.
+                if (controller.signal.aborted)
+                    break;
                 await work(rt, async () => rt.tracker.reset());
                 if (!controller.signal.aborted)
                     await wait();
@@ -110,8 +115,11 @@ export function createCoordinator(log = report, dependencies = { loadConfig, ope
                 if (!runtime || runtime !== rt || rt.ticking)
                     return;
                 rt.ticking = true;
-                void work(rt, () => tracker.tick()).finally(() => { rt.ticking = false; });
-                void box.flush().catch(() => log("Heartbeat sync failed; retrying later."));
+                void work(rt, () => tracker.tick()).then(() => {
+                    rt.ticking = false;
+                    if (runtime === rt)
+                        void box.flush().catch(() => log("Heartbeat sync failed; retrying later."));
+                });
             }, 5000) };
         rt.timer.unref?.();
         runtime = rt;

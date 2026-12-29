@@ -124,3 +124,28 @@ test('timed-out close stops after the active batch and eventually releases owner
     await reopened.close();
   } finally { release?.(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('a legacy lock from before service startup cannot block a reused server PID', { skip: process.platform !== 'linux' }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'wakacode-reused-pid-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const first = await openOutbox(config, () => {}, { directory, fetch: async () => new Response('', { status: 401 }) });
+  await first.enqueue(entry);
+  await first.close();
+  const namespace = (await readdir(directory))[0]!;
+  const lock = join(directory, namespace, 'owner.lock');
+  await writeFile(lock, String(process.pid));
+  // Simulate a service that started after a previous process left this PID-only lock.
+  const origin = performance.timeOrigin;
+  const start = t.mock.getter(Object.getPrototypeOf(performance), 'timeOrigin', () => origin + 60_000);
+  const clock = t.mock.method(Date, 'now', () => Math.floor(performance.timeOrigin + performance.now()));
+  let sent = 0;
+  const reopened = await openOutbox(config, () => {}, { directory, fetch: async (...args) => { sent++; return ok(...args); } });
+  clock.mock.restore();
+  start.mock.restore();
+  try {
+    await assert.rejects(openOutbox(config, () => {}, { directory }), /locked/);
+    await reopened.flush();
+    assert.equal(sent, 1);
+    assert.equal(reopened.status?.().delivery, 'synced');
+  } finally { await reopened.close(); }
+});
